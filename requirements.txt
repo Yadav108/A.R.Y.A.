@@ -39,3 +39,5 @@ winrt-Windows.Globalization; sys_platform == "win32"
 winrt-Windows.Foundation; sys_platform == "win32"
 winrt-Windows.Foundation.Collections; sys_platform == "win32"
 winrt-Windows.Media.Control; sys_platform == "win32"   # music: what is playing, pause while you talk
+# Room camera (arya/vision/, optional: only with ARYA_VISION=1). Python 3.14 tested.
+av                # RTSP reader (also the laptop webcam, arya/tools/webcam.py)
