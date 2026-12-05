@@ -26,10 +26,11 @@ from arya.vision import config as C
 from arya.vision.camera import CameraStream, CameraUnavailable, Frame
 from arya.vision.detectors.base import Detection, PersonDetector, assign_names
 from arya.vision.detectors.faces import FaceRecognizer
-from arya.vision.events import EventBus, PersonEntered, UnknownFace, on_loop
+from arya.vision.events import CameraOffline, EventBus, PersonEntered, TrackingStopped, UnknownFace, on_loop
 from arya.vision.logs import get_logger
 from arya.vision.presence import FaceSighting, Greeter, PresenceMonitor
 from arya.vision.ptz import MoveResult, PTZError, PTZNotSupported, SafePTZ, build_ptz
+from arya.vision.tracking import NotCalibrated, Observation, TrackingController
 
 log = get_logger("service")
 
@@ -104,6 +105,8 @@ class VisionService:
         self._fps = 0.0
         self._fps_window: list[float] = []
         self.listeners: list[Callable[[Frame, FrameResult], None]] = []    # the demo overlay, tests
+        self.tracker = TrackingController(self.ptz, settings.tracking, self.bus, clock=clock)
+        self.bus.subscribe(CameraOffline, lambda e: self.tracker.stop("camera offline"))
 
     # ── lifecycle ────────────────────────────────────────────────────────────
 
@@ -125,6 +128,7 @@ class VisionService:
 
     def stop(self, timeout: float = 5.0) -> None:
         self._stop.set()
+        self.tracker.stop("camera off")
         if self._worker is not None:
             self._worker.join(timeout)
         self._worker = None
@@ -166,6 +170,7 @@ class VisionService:
             # Tunables only; secrets and the camera address need a restart.
             for name in ("tracking", "detection", "presence", "gestures", "describe"):
                 setattr(self.settings, name, getattr(fresh, name))
+            self.tracker.settings = self.settings.tracking
 
     def _run(self) -> None:
         try:
@@ -212,6 +217,8 @@ class VisionService:
             persons = assign_names(persons, faces)
         sightings = None if faces is None else [FaceSighting(f.name, f.similarity) for f in faces]
         self.presence.update(bool(persons), sightings, frame.ts)
+        if self.tracker.active:
+            self.tracker.update(Observation(persons, frame.ts, frame.size))
         result = FrameResult(frame.seq, frame.ts, frame.size, persons, faces, time.perf_counter() - t0)
         with self._result_lock:
             if faces is None and self._result is not None and self._result.faces is not None:
@@ -257,7 +264,8 @@ class VisionService:
             privacy=self.settings.privacy, ptz_backend=self.settings.ptz.backend, fps=round(self._fps, 1),
             present=self.presence.is_present(), present_names=self.presence.present_names(),
             enrolled=self.faces.db.names() if self.faces else [], missing=list(self.missing),
-            last_error=self.camera.last_error, calibrated=self.settings.tracking.calibrated)
+            last_error=self.camera.last_error, calibrated=self.settings.tracking.calibrated,
+            tracking=self.tracker.state.value)
 
     # ── pan / tilt ───────────────────────────────────────────────────────────
 
@@ -272,6 +280,7 @@ class VisionService:
             raise VisionError("ptz_failed", str(exc)) from exc
 
     def look(self, pan: float, tilt: float) -> MoveResult:
+        self.tracker.stop("manual move")                 # a spoken "look left" overrides tracking
         result = self._ptz(lambda: self.ptz.move(pan, tilt, wait=True))
         assert isinstance(result, MoveResult)
         if not result.accepted:
@@ -279,6 +288,7 @@ class VisionService:
         return result
 
     def goto_preset(self, name: str) -> None:
+        self.tracker.stop("manual move")
         self._ptz(lambda: self.ptz.goto_preset(name))
 
     def save_preset(self, name: str) -> None:
@@ -293,10 +303,31 @@ class VisionService:
         return sorted(known)
 
     def go_home(self) -> None:
+        self.tracker.stop("manual move")
         self._ptz(self.ptz.home)
 
     def calibrate_motor(self) -> None:
+        self.tracker.stop("manual move")
         self._ptz(self.ptz.calibrate)
+
+    # ── tracking ─────────────────────────────────────────────────────────────
+
+    def track(self, name: str | None = None, one_shot: bool = False) -> None:
+        """Follow `name` (or the nearest person); one_shot: centre once and stop ("look at me")."""
+        self._require_view()
+        if self.persons is None:
+            raise VisionError("no_models", "person detection")
+        if self.settings.ptz.backend == "none":
+            raise VisionError("no_ptz")
+        try:
+            self.tracker.start(name, one_shot=one_shot)
+        except NotCalibrated as exc:
+            raise VisionError("not_calibrated") from exc
+
+    def stop_tracking(self, reason: str = "asked to stop") -> bool:
+        was = self.tracker.active
+        self.tracker.stop(reason)
+        return was
 
     # ── faces ────────────────────────────────────────────────────────────────
 
@@ -367,8 +398,13 @@ def _wire(service: VisionService) -> None:
         if notify:
             notify("Someone I don't recognise is in the room.")
 
+    def stopped(event: TrackingStopped):
+        if notify and event.reason in ("camera offline", "privacy mode"):
+            notify(f"Stopped tracking: {event.reason}.")
+
     service.bus.subscribe(PersonEntered, on_loop(loop, greet))
     service.bus.subscribe(UnknownFace, on_loop(loop, unknown))
+    service.bus.subscribe(TrackingStopped, on_loop(loop, stopped))
     for extra in _hooks.get("extra", []):
         extra(service, loop)
 

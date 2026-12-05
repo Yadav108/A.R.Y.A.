@@ -59,7 +59,7 @@ def test_matches_while_running(svc, text):
 
 
 @pytest.mark.parametrize("text", [
-    "look up the weather in Munich", "I'm going home", "go home and rest", "look at this", "look at me",
+    "look up the weather in Munich", "I'm going home", "go home and rest", "look at this",
     "look at my screen", "remember to buy milk", "what do you see on my screen?", "who is Albert Einstein?",
     "turn left at the next junction", "look left and right before crossing", "take a photo with the webcam",
     "save this as a note", "is it raining there?", "camera settings",
@@ -146,3 +146,33 @@ def test_camera_off_and_on(svc, monkeypatch):
 def test_numbers_in_words(svc):
     ask("pan left by forty degrees")
     assert svc.fake.moves[-1] == (-40.0, 0)
+
+
+@pytest.mark.parametrize("text", ["track me", "follow me", "ARYA, follow me around", "start tracking",
+                                  "stop tracking", "stop following me", "don't follow me", "look at me"])
+def test_tracking_phrases(svc, text):
+    assert S.matches(text)
+
+
+@pytest.mark.parametrize("text", ["track my order", "track Amazon", "stop tracking my parcel",
+                                  "follow me on instagram", "follow the recipe", "look at me when I talk"])
+def test_tracking_lookalikes_left_alone(svc, text):
+    assert not S.matches(text)
+
+
+def test_track_me_needs_calibration_then_follows(svc):
+    assert "calibrat" in ask("track me")[0]
+    svc.settings.tracking.deg_per_unit_x, svc.settings.tracking.deg_per_unit_y = 50.0, 28.0
+    svc.settings.tracking.log_csv = False
+    assert ask("track me")[0] == 'Following you. Say "stop tracking" when you\'re done.'
+    assert svc.tracker.active and svc.tracker._run.want == "Aryan"
+    assert ask("stop tracking")[0] == "Okay, I've stopped following."
+    assert ask("stop tracking")[0] == "I wasn't following anyone."
+    assert ask("look at me")[0] == "Looking for you." and svc.tracker._run.one_shot
+
+
+def test_track_named_only_if_enrolled(svc):
+    import numpy as np
+    assert not S.matches("track Sara")
+    svc.faces.db.add("Sara", np.ones((1, 512), np.float32) / np.sqrt(512))
+    assert S.matches("track Sara") and S.matches("follow Sara")

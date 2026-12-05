@@ -8,6 +8,8 @@ Voice commands for the room camera, plugged into ARYA's turn pipeline (arya/core
   "go home" / "calibrate camera"                    back to home / full motor recalibration
   "who's there?" / "is anyone home?" / "is Sara here?"
   "remember my face" / "remember Sara's face" / "forget Sara's face"
+  "track me" / "follow me" / "track Sara" / "stop tracking"
+  "look at me"                                       centre on you once, then stay still
   "camera status"
 
 Phrases that mean something else elsewhere ("look up …", "what do you see?", "look at me") are only taken while
@@ -61,6 +63,12 @@ REMEMBER_FACE = re.compile(_PRE + r"(?:remember|learn|save)\s+(?:my|(?P<name>[a-
                            r"\s+face" + _END, re.I)
 FORGET_FACE = re.compile(_PRE + r"(?:forget|delete|remove)\s+(?:my|(?P<name>[a-z][a-z\-]{1,20})(?:'s|')?)"
                          r"\s+face" + _END, re.I)
+TRACK = re.compile(_PRE + r"(?:track|follow|keep\s+(?:an\s+eye\s+on|following|tracking))\s+"
+                   r"(?:me|(?P<name>[a-z][a-z'\-]{1,20}))(?:\s+(?:around|with\s+the\s+camera))?" + _END
+                   + r"|" + _PRE + r"start\s+(?:tracking|following)(?:\s+me)?" + _END, re.I)
+STOP_TRACK = re.compile(_PRE + r"(?:stop|quit|cancel)\s+(?:tracking|following)(?:\s+(?:me|him|her|them))?" + _END
+                        + r"|" + _PRE + r"(?:don'?t|do\s+not)\s+follow\s+me" + _END, re.I)
+LOOK_AT_ME = re.compile(_PRE + r"(?:look|turn)\s+(?:at|towards?)\s+me" + _END, re.I)
 STATUS = re.compile(_PRE + r"(?:(?:room\s+)?camera\s+(?:status|health|check)|"
                     r"(?:is|how(?:'s|\s+is))\s+the\s+(?:room\s+)?camera(?:\s+(?:on|working|online|doing))?)" + _END,
                     re.I)
@@ -89,6 +97,11 @@ def _configured() -> bool:
     return vision.get() is not None or bool(os.getenv("TAPO_HOST"))
 
 
+def _enrolled(name: str) -> bool:
+    s = vision.get()
+    return bool(s and s.faces and name in s.faces.db)
+
+
 def matches(message: str) -> bool:
     text = (message or "").strip()
     if not text or len(text) > 120:
@@ -99,11 +112,14 @@ def matches(message: str) -> bool:
         return False
     if REMEMBER_FACE.match(text) or FORGET_FACE.match(text) or CALIBRATE.match(text):
         return True
-    if SAVE_PRESET.match(text) or WHO.match(text):
+    if SAVE_PRESET.match(text) or WHO.match(text) or STOP_TRACK.match(text):
+        return True
+    m = TRACK.match(text)
+    if m and (not m.group("name") or _enrolled(m.group("name"))):      # "track Amazon" isn't a person here
         return True
     if _svc() is None:                     # the ambiguous ones only while the camera runs
         return False
-    if LOOK.match(text) or HOME.match(text):
+    if LOOK.match(text) or HOME.match(text) or LOOK_AT_ME.match(text):
         return True
     m = IS_NAME_HERE.match(text)
     if m and vision.get() and vision.get().faces and m.group("name") in vision.get().faces.db:
@@ -221,6 +237,20 @@ async def _dispatch(text: str) -> Reply:
         return (f"Done. I've deleted {name.title()}'s face data." if gone
                 else f"I didn't have {name.title()}'s face saved."), []
 
+    if STOP_TRACK.match(text):
+        was = await _run(s.stop_tracking)
+        return ("Okay, I've stopped following." if was else "I wasn't following anyone."), []
+    m = TRACK.match(text)
+    if m:
+        name = (m.group("name") or "").strip() or _owner() or None
+        await _run(s.track, name)
+        log_event("tracking_started")
+        who = "you" if not name or name.lower() == _owner().lower() else name.title()
+        return f"Following {who}. Say \"stop tracking\" when you're done.", []
+    if LOOK_AT_ME.match(text):
+        await _run(s.track, _owner() or None, True)
+        return "Looking for you.", []
+
     m = SAVE_PRESET.match(text)
     if m:
         name = m.group("name").strip().lower()
@@ -278,10 +308,9 @@ def _who_text(seen: vision.Seen) -> str:
 
 
 def _status_text() -> str:
-    from arya.vision.config import load_settings
     s = vision.get()
     if s is None or not s.running:
-        if not load_settings().configured:
+        if not _configured():
             return _ERRORS["not_configured"]
         return "The room camera is off. Say \"camera on\" to start it."
     st = s.status()

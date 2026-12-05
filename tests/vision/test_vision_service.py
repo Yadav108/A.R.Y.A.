@@ -173,3 +173,46 @@ def test_worker_thread_processes_frames(tmp_path):
     finally:
         svc.stop()
     assert not svc.running
+
+
+def test_tracking_through_the_service(tmp_path):
+    from arya.vision.service import VisionError
+    svc, cam, clock, fake_ptz, faces, events = make(tmp_path)
+    svc.start()
+    try:
+        with pytest.raises(VisionError) as e:
+            svc.track()
+        assert e.value.code == "not_calibrated"
+        svc.settings.tracking.deg_per_unit_x, svc.settings.tracking.deg_per_unit_y = 50.0, 28.0
+        svc.settings.tracking.log_csv = False
+        svc.track("Aryan")
+        assert svc.status().tracking == "searching"
+        svc.persons.boxes = [(500, 40, 600, 340)]                  # someone on the right
+        for _ in range(4):
+            svc.process(cam.feed(clock.t))
+            clock.advance(0.1)
+        assert fake_ptz.moves and fake_ptz.moves[0][0] > 0           # turned right, towards them
+        svc.look(-10, 0)                                             # a spoken move overrides tracking
+        assert svc.status().tracking == "idle"
+        svc.track()
+        from arya.vision.events import CameraOffline
+        svc.bus.publish(CameraOffline(reason="test"))                # camera drops -> tracking stops
+        assert not svc.tracker.active
+        assert [type(e).__name__ for e in events].count("TrackingStopped") >= 2
+    finally:
+        svc.stop()
+
+
+def test_overlay_draws_every_state(tmp_path):
+    from arya.vision.overlay import draw, render_sim_frame
+    from arya.vision.sim import SimClock, SimConfig, SimulatedPTZPlant, static_target
+    from arya.vision.tracking import CycleRecord, TrackerView, TrackState
+    img = np.zeros((360, 640, 3), np.uint8)
+    p = Detection((10.0, 10.0, 100.0, 300.0), 0.9, name="Aryan")
+    for state in TrackState:
+        view = TrackerView(state, target=p, raw_point=(0.1, 0.2), filtered_point=(0.1, 0.1), deadzone=0.08,
+                           last=CycleRecord(0.0, state.value, cmd_pan=3.0))
+        out = draw(img.copy(), [p], [Detection((20.0, 20.0, 50.0, 50.0), 0.9, "face")], view, 9.5, ["x"])
+        assert out.shape == img.shape and out.any()
+    clock = SimClock()
+    assert render_sim_frame(SimulatedPTZPlant(SimConfig(), static_target(10), clock), 0.0).shape == (360, 640, 3)
