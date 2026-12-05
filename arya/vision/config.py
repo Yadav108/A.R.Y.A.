@@ -120,7 +120,7 @@ class DetectionSettings(BaseModel):
     face_conf: float = 0.5
     face_match: float = 0.45                 # cosine similarity for "that's Aryan"
     faces_every: int = 2                     # run face recognition every Nth processed frame
-    gestures_every: int = 1
+    gestures_every: int = 2                  # MediaPipe costs ~60-90 ms: every 2nd frame, only with someone in view
     enroll_frames: int = 15
 
 

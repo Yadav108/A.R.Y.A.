@@ -26,7 +26,9 @@ from arya.vision import config as C
 from arya.vision.camera import CameraStream, CameraUnavailable, Frame
 from arya.vision.detectors.base import Detection, PersonDetector, assign_names
 from arya.vision.detectors.faces import FaceRecognizer
-from arya.vision.events import CameraOffline, EventBus, PersonEntered, TrackingStopped, UnknownFace, on_loop
+from arya.vision.detectors.gestures import Debouncer, GestureRecognizer
+from arya.vision.events import (CameraOffline, EventBus, GestureDetected, PersonEntered, TrackingStopped,
+                                UnknownFace, on_loop)
 from arya.vision.logs import get_logger
 from arya.vision.presence import FaceSighting, Greeter, PresenceMonitor
 from arya.vision.ptz import MoveResult, PTZError, PTZNotSupported, SafePTZ, build_ptz
@@ -82,7 +84,8 @@ class VisionStatus:
 class VisionService:
     def __init__(self, settings: C.VisionSettings, *, camera: CameraStream | None = None,
                  ptz: SafePTZ | None = None, persons: PersonDetector | None = None,
-                 faces: FaceRecognizer | None = None, bus: EventBus | None = None,
+                 faces: FaceRecognizer | None = None, gestures: GestureRecognizer | None = None,
+                 bus: EventBus | None = None,
                  load_models: bool = True, clock: Callable[[], float] = time.monotonic,
                  watcher: C.SettingsWatcher | None = None) -> None:
         self.settings = settings
@@ -91,6 +94,8 @@ class VisionService:
         self.ptz = ptz or build_ptz(settings, on_presets_changed=lambda p: C.save_overrides({"ptz": {"presets": p}}))
         self.persons = persons
         self.faces = faces
+        self.gestures = gestures
+        self.debouncer = Debouncer(settings.gestures.hold_s, settings.gestures.cooldown_s)
         self._load_models = load_models
         self._clock = clock
         self._watcher = watcher
@@ -107,6 +112,7 @@ class VisionService:
         self.listeners: list[Callable[[Frame, FrameResult], None]] = []    # the demo overlay, tests
         self.tracker = TrackingController(self.ptz, settings.tracking, self.bus, clock=clock)
         self.bus.subscribe(CameraOffline, lambda e: self.tracker.stop("camera offline"))
+        self.bus.subscribe(GestureDetected, self._on_gesture)
 
     # ── lifecycle ────────────────────────────────────────────────────────────
 
@@ -159,6 +165,14 @@ class VisionService:
             except Exception as exc:
                 self.missing.append("face recognition")
                 log.warning("face recognition off: %s", exc)
+        if self.gestures is None and self.settings.gestures.enabled:
+            try:
+                from arya.vision.detectors.gestures import MediaPipeGestures
+                self.gestures = MediaPipeGestures(C.MODELS_DIR / "gesture_recognizer.task",
+                                                  self.settings.gestures.min_score)
+            except Exception as exc:
+                self.missing.append("gestures")
+                log.warning("gestures off: %s", exc)
 
     # ── worker ───────────────────────────────────────────────────────────────
 
@@ -219,6 +233,12 @@ class VisionService:
         self.presence.update(bool(persons), sightings, frame.ts)
         if self.tracker.active:
             self.tracker.update(Observation(persons, frame.ts, frame.size))
+        g = self.settings.gestures
+        if self.gestures and g.enabled and (persons or faces)                 and self._frames_done % max(self.settings.detection.gestures_every, 1) == 0:
+            self.debouncer.hold_s, self.debouncer.cooldown_s = g.hold_s, g.cooldown_s
+            for hit in self.debouncer.update(self.gestures.recognize(img, frame.ts), frame.ts):
+                log.info("gesture: %s (%.2f)", hit.gesture, hit.score)
+                self.bus.publish(GestureDetected(gesture=hit.gesture, score=hit.score))
         result = FrameResult(frame.seq, frame.ts, frame.size, persons, faces, time.perf_counter() - t0)
         with self._result_lock:
             if faces is None and self._result is not None and self._result.faces is not None:
@@ -309,6 +329,10 @@ class VisionService:
     def calibrate_motor(self) -> None:
         self.tracker.stop("manual move")
         self._ptz(self.ptz.calibrate)
+
+    def _on_gesture(self, event: GestureDetected) -> None:
+        if event.gesture == "open_palm":
+            self.tracker.stop("open palm")
 
     # ── tracking ─────────────────────────────────────────────────────────────
 

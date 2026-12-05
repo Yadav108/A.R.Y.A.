@@ -42,3 +42,4 @@ winrt-Windows.Media.Control; sys_platform == "win32"   # music: what is playing,
 # Room camera (arya/vision/, optional: only with ARYA_VISION=1). Python 3.14 tested.
 av                # RTSP reader (also the laptop webcam, arya/tools/webcam.py)
 opencv-contrib-python  # image ops, ArUco calibration, demo window (contrib: MediaPipe needs this one, not opencv-python)
+mediapipe         # hand gestures (thumbs up = yes, open palm = stop)

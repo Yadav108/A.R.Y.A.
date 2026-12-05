@@ -277,6 +277,19 @@ async def preload_models() -> None:
     def vision_notice(text: str) -> None:            # "someone I don't recognise…": app + phone, not spoken
         phone.push_event("camera", "Room camera", text)
         emit_status("NOTIFY:" + text)
+
+    def vision_gestures(service, ev_loop) -> None:   # thumbs up = "yes" to a pending question; open palm = stop
+        from arya.vision.events import GestureDetected, on_loop
+
+        async def act(event: GestureDetected) -> None:
+            if event.gesture == "thumbs_up" and policy.has_pending():
+                log_event("gesture", gesture="thumbs_up", action="yes")
+                await _dispatch("yes")
+            elif event.gesture == "open_palm":
+                log_event("gesture", gesture="open_palm", action="stop")
+                await interrupt()
+        service.bus.subscribe(GestureDetected, on_loop(ev_loop, act))
+    vision.add_hook(vision_gestures)
     vision.connect(loop, announce, vision_notice)
 
     # Pre-synthesize the phrases ARYA says instantly (cached in tts.py).
