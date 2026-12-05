@@ -62,6 +62,10 @@ qwen2.5:3b (~2.3 GB) and the app window fit only just. Levers: BIOS "UMA Frame B
 - [x] "Explain what's on my screen": the window you're looking at (never ARYA's own, even when covered) read with Windows OCR, answered locally; pictures offered to the cloud, asking first — `arya/tools/screen.py`
 - [x] Photos of paper notes: drop or paste into the app, read with OCR, explained, "add it to my library" (Photo notes)
 - [x] Formulas readable in the app: done differently — LaTeX is turned into Unicode maths (ζ, ωₙ², √(k/m)) since M1, so KaTeX isn't needed
+- [x] Room camera (Tapo C201): faces, presence, voice pan/tilt and presets, person tracking (move -> settle ->
+      measure PID, simulator-tested, ArUco calibration), gestures, "what do you see?" (asks first), privacy mode —
+      `arya/vision/`
+- [ ] Room camera on the real hardware: calibrate, tune gains from the tracking CSVs
 
 ### M5 — Voice excellence
 - [x] Echo cancellation with the playback as reference (WebRTC AEC3 via `livekit`, `arya/core/echo.py`):

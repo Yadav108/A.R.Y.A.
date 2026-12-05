@@ -272,6 +272,28 @@ async def preload_models() -> None:
     add_status_listener(phone.note_event)
     asyncio.create_task(phone.run())
 
+    from arya.vision import service as vision        # the room camera (off unless ARYA_VISION=1 or "camera on")
+
+    def vision_notice(text: str) -> None:            # "someone I don't recognise…": app + phone, not spoken
+        phone.push_event("camera", "Room camera", text)
+        emit_status("NOTIFY:" + text)
+
+    def vision_gestures(service, ev_loop) -> None:   # thumbs up = "yes" to a pending question; open palm = stop
+        from arya.vision.events import GestureDetected, on_loop
+
+        async def act(event: GestureDetected) -> None:
+            if event.gesture == "thumbs_up" and policy.has_pending():
+                log_event("gesture", gesture="thumbs_up", action="yes")
+                await _dispatch("yes")
+            elif event.gesture == "open_palm":
+                log_event("gesture", gesture="open_palm", action="stop")
+                await interrupt()
+        service.bus.subscribe(GestureDetected, on_loop(ev_loop, act))
+    vision.add_hook(vision_gestures)
+    vision.set_hooks(status=emit_status,                 # the app shows camera privacy; plain "privacy on" = offline too
+                     brain_offline=lambda: loop.call_soon_threadsafe(set_privacy_mode, "offline"))
+    vision.connect(loop, announce, vision_notice)
+
     # Pre-synthesize the phrases ARYA says instantly (cached in tts.py).
     async def _warm_cache() -> None:
         for phrase in (*WAKE_ACKS, *THANKS_ACKS, NIGHT_ACK):
@@ -290,6 +312,13 @@ async def preload_models() -> None:
     where = "this computer only" if security.is_loopback_bind() else f"NETWORK ({security.HOST}) — token required"
     print(f"Security: accepting connections from {where}; actions logged to {LOG_FILE}")
     log_event("server_start", host=security.HOST, port=security.PORT)
+
+
+@app.on_event("shutdown")
+async def stop_room_camera() -> None:
+    """Ctrl+C / quit: join the room camera's threads and close its stream."""
+    from arya.vision import service as vision
+    await asyncio.to_thread(vision.shutdown)
 
 
 async def _warm_up_or_keep_trying() -> None:

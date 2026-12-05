@@ -277,6 +277,8 @@ async def read_with_cloud(args: dict) -> str:
     log_event("cloud_vision_request", bytes=len(png), source="screen")
     seen = ("This is a photo the user just took with their laptop's webcam. "
             if args["title"].startswith("Photo: webcam") else
+            "This is a still from the user's home room camera, taken just now because they asked. "
+            if args["title"].startswith("Photo: room camera") else
             f"This is a screenshot of a window titled \"{args['title']}\" on the user's laptop. ")
     prompt = (seen +
               f"The user asks: \"{args['question']}\". Answer in at most five short plain sentences (no lists "
