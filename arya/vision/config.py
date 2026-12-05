@@ -79,6 +79,7 @@ class PTZSettings(BaseModel):
     tilt_sign: int = 1                       # +1: positive moveMotor y turns the view up
     move_base_s: float = 0.4                 # estimated move time = base + |deg| / speed (calibration sets both)
     move_speed_dps: float = 40.0
+    home_s: float = 25.0                     # "go home" without a home preset recalibrates: a full sweep
     look_step_deg: float = 30.0              # "look left" without a number
     presets: dict[str, list[float]] = Field(default_factory=dict)   # name -> [pan, tilt] where it was saved
 
