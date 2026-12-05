@@ -52,7 +52,7 @@ def main() -> int:
                             cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 1, cv2.LINE_AA)
                 cv2.imshow("ARYA vision", img)
             elif not cam.online:
-                log.info("waiting for the camera… (%s)", cam.last_error or "connecting")
+                log.info("waiting for the camera... (%s)", cam.last_error or "connecting")
             key = cv2.waitKeyEx(1)
             if key in (ord("q"), 27):
                 break
