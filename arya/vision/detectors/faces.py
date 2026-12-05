@@ -18,7 +18,7 @@ from typing import Callable, Iterable
 
 import numpy as np
 
-from arya.vision.detectors.base import (Detection, FaceDetector, FaceEmbedder, nms, ort_session, resize_pad)
+from arya.vision.detectors.base import (Detection, FaceDetector, FaceEmbedder, iou, nms, ort_session, resize_pad)
 from arya.vision.logs import get_logger
 
 log = get_logger("faces")
@@ -182,21 +182,42 @@ class FaceRecognizer:
         self.detector, self.embedder, self.db = detector, embedder, db
         self.threshold = threshold
         self.min_face_px = min_face_px
+        self.reuse_s = 1.0
+        self._cache: list[tuple[float, Detection]] = []
 
-    def recognize(self, image: np.ndarray) -> list[Detection]:
-        """Every face, with `name` set where it matches someone enrolled closely enough."""
-        out = []
+    def recognize(self, image: np.ndarray, now: float | None = None) -> list[Detection]:
+        """Every face, with `name` set where it matches someone enrolled closely enough.
+
+        With `now` given, a face overlapping one identified within `reuse_s` keeps that identity instead of being
+        embedded again (an embedding is ~11 ms per face; six people in view would otherwise cost ~70 ms a frame)."""
+        out, cache = [], []
         for face in self.detector.detect(image):
             if min(face.width, face.height) < self.min_face_px or not self.db.names():
                 out.append(face)
+                continue
+            prev = None
+            if now is not None:
+                prev = next((c for c in self._cache if now - c[0] < self.reuse_s and iou(c[1].box, face.box) > 0.5),
+                            None)
+            if prev is not None:
+                named = face.named(prev[1].name, prev[1].similarity)
+                out.append(named)
+                cache.append((prev[0], named))
                 continue
             try:
                 name, score = self.db.match(self.embedder.embed(image, face))
             except ValueError:
                 out.append(face)
                 continue
-            out.append(face.named(name, score) if score >= self.threshold else face.named(None, score))
+            named = face.named(name, score) if score >= self.threshold else face.named(None, score)
+            out.append(named)
+            if now is not None:
+                cache.append((now, named))
+        self._cache = cache
         return out
+
+    def forget_cache(self) -> None:
+        self._cache = []
 
     def enroll(self, name: str, frames: Iterable[np.ndarray], need: int = 5,
                progress: Callable[[int], None] | None = None) -> int:
@@ -220,6 +241,7 @@ class FaceRecognizer:
                 raise EnrollError("more than one face")
             raise EnrollError("no clear face")
         self.db.add(name, np.stack(embeddings))
+        self.forget_cache()                                  # identities may change now
         log.info("enrolled %s: %d embeddings", name, len(embeddings))
         return len(embeddings)
 

@@ -129,3 +129,21 @@ def test_real_models_if_present():
     assert det.detect(blank) == []                           # no faces in a grey frame, and no crash
     cv2.circle(blank, (320, 180), 40, (200, 200, 200), -1)
     assert isinstance(det.detect(blank), list)
+
+
+def test_identity_reused_for_a_second(tmp_path):
+    db = FaceDB(tmp_path)
+    db.add("Aryan", unit(1)[None])
+    calls = []
+
+    class CountingEmbedder:
+        def embed(self, image, f):
+            calls.append(1)
+            return unit(1)
+
+    rec = FaceRecognizer(FakeDetector([[face(10)]]), CountingEmbedder(), db)
+    img = np.zeros((4, 4, 3), np.uint8)
+    assert rec.recognize(img, now=0.0)[0].name == "Aryan"
+    assert rec.recognize(img, now=0.5)[0].name == "Aryan" and len(calls) == 1      # reused
+    rec.recognize(img, now=1.6)
+    assert len(calls) == 2                                                          # re-checked after 1 s

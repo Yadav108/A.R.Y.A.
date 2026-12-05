@@ -116,6 +116,6 @@ def ort_session(path: Path, device: str = "cpu"):
     if device == "gpu" and "CUDAExecutionProvider" in ort.get_available_providers():
         providers.insert(0, "CUDAExecutionProvider")
     options = ort.SessionOptions()
-    options.intra_op_num_threads = 2            # leave cores for Whisper and the local model
+    options.intra_op_num_threads = 3            # of 16: leave the rest for Whisper and the local model
     options.log_severity_level = 3
     return ort.InferenceSession(str(path), sess_options=options, providers=providers)

@@ -227,14 +227,18 @@ class VisionService:
         faces: list[Detection] | None = None
         self._frames_done += 1
         if self.faces and self._frames_done % max(self.settings.detection.faces_every, 1) == 0:
-            faces = self.faces.recognize(img)
+            faces = self.faces.recognize(img, frame.ts)
             persons = assign_names(persons, faces)
         sightings = None if faces is None else [FaceSighting(f.name, f.similarity) for f in faces]
         self.presence.update(bool(persons), sightings, frame.ts)
         if self.tracker.active:
             self.tracker.update(Observation(persons, frame.ts, frame.size))
         g = self.settings.gestures
-        if self.gestures and g.enabled and (persons or faces)                 and self._frames_done % max(self.settings.detection.gestures_every, 1) == 0:
+        every = max(self.settings.detection.gestures_every, 1)
+        # Faces run on frames where frames_done % faces_every == 0; gestures on the next one, so the two expensive
+        # models never share a frame (with every == 1 they do, by request).
+        due = every == 1 or (faces is None and self._frames_done % every == 1)
+        if self.gestures and g.enabled and due and (persons or self._result is not None and self._result.faces):
             self.debouncer.hold_s, self.debouncer.cooldown_s = g.hold_s, g.cooldown_s
             for hit in self.debouncer.update(self.gestures.recognize(img, frame.ts), frame.ts):
                 log.info("gesture: %s (%.2f)", hit.gesture, hit.score)
