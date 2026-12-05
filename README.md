@@ -240,11 +240,111 @@ Morning briefing
 
 ---
 
+## Room camera (Tapo C201): eyes and a head
+
+ARYA can use a TP-Link Tapo C201 pan/tilt camera to recognise who's in the room, greet you, follow you, read
+gestures and describe what it sees. It's **off unless you switch it on**, and everything runs on the laptop. The
+only thing that can ever leave is a single still for "what do you see?", and only after you say yes. Face
+data is stored as embeddings (numbers, never pictures) in `%LOCALAPPDATA%\ARYA\vision\faces\`.
+
+### Setup
+
+1. **Wi-Fi.** The C201 only does 2.4 GHz. The laptop must be on the same network (same subnet) as the camera.
+   A separate 2.4 GHz SSID or guest network often lands on a different subnet (e.g. 192.168.0.x while the
+   laptop is on 192.168.2.x), and then ARYA can't reach it.
+2. **Camera Account.** Tapo app → camera → ⚙ → Advanced Settings → Camera Account: create a username and
+   password. They're used for RTSP (`rtsp://user:pass@IP:554/stream1` / `stream2`) and ONVIF (port 2020).
+3. **IP address.** Tapo app → camera → ⚙ → Device Info, or your router's client list. Give it a fixed (reserved)
+   address in the router so it doesn't change.
+4. **`.env`** (see `.env.example`):
+   ```env
+   TAPO_HOST=192.168.2.50
+   TAPO_USER=...            # Camera Account
+   TAPO_PASSWORD=...
+   TAPO_CLOUD_PASSWORD=...  # your TP-Link account password: needed for pan/tilt, presets and privacy mode
+   ARYA_VISION=1            # or say "camera on"
+   ```
+5. **Models** (~37 MB, git-ignored): `.venv\Scripts\python.exe tools\vision_models.py` downloads the face
+   and gesture models. YOLOv8n (people) has to be exported once; the steps are in that file's docstring.
+6. Check it: `.venv\Scripts\python.exe tools\vision_demo.py` (with ARYA stopped) shows the stream with boxes,
+   names and FPS. Arrows pan/tilt.
+
+### Faces
+
+Say **"remember my face"** while alone in view, 1–3 m away, turning your head a little. "Remember Sara's face" /
+"forget Sara's face" handle other people. Or use `tools\vision_enroll_face.py --name Aryan`
+(`--photos <folder>` enrols from pictures; `--list`, `--forget`). Known people are greeted once per 30 minutes.
+An unknown face seen for a few seconds sends a notification to the app and phone, never spoken, and never
+while nobody is enrolled.
+
+### Voice commands
+
+| Say | What happens |
+|---|---|
+| "camera on" / "camera off" | start / stop the room camera (remembered across restarts) |
+| "look left" / "look up 20 degrees" / "pan right a bit" | pan/tilt (30° by default, "a bit" = 10°) |
+| "save this view as door" / "look at the door" | presets |
+| "go home" / "calibrate camera" | home position / full motor recalibration |
+| "look at me" | centre on you once, then stay still |
+| "track me" / "follow me" / "track Sara" / "stop tracking" | follow a person; any spoken move also stops it |
+| "who's there?" / "is anyone home?" / "is Sara here?" | from the latest detections |
+| "what do you see?" / "describe the room" | one 1080p still, shown in the app; described by the cloud after you say yes (or a local model with `VISION_DESCRIBE=ollama`) |
+| "remember my face" / "forget Sara's face" | enrolment |
+| "camera privacy on/off", "cover the camera" | lens mask on, stream closed, nothing processed (remembered). Plain "privacy on" while the camera runs also switches ARYA to offline mode |
+| "camera status" | online/offline, FPS, who's present, missing models |
+| 👍 / ✋ | thumbs up = "yes" to a pending question; open palm = stop talking and stop tracking |
+
+From the phone only "camera status", "who's there?" and "camera privacy on" work; everything else is refused.
+While the room camera is off, "what do you see?" and "look at me" go to the laptop webcam as before.
+
+### Tracking: calibration and tuning
+
+Tracking uses a **move → settle → measure** loop, not a continuous controller. pytapo's moves are relative steps
+that take time, commands sent mid-move can be ignored, and RTSP frames are 0.5–1.5 s old. One step is sent, then
+frames are ignored until the motor has stopped *and* the stream has caught up, then it measures again.
+
+1. **Calibrate (required once, again if the camera moves):**
+   `tools\vision_calibrate_ptz.py --marker marker.png`. Print the marker (≥ 12 cm) and put it on a wall 2–4 m
+   away near the centre of the view. Then run `tools\vision_calibrate_ptz.py` with ARYA stopped. It measures
+   degrees per pixel (linear fit of ±5/10/20° moves), the motor direction, latency and move time, and saves them
+   to `%LOCALAPPDATA%\ARYA\vision\vision.json`. Until it has run, "track me" says it needs calibrating.
+2. **Starting gains** (from the simulator, see below): `kp 0.7, kd 0.05, ki 0`, deadzone 0.08, steps 1.5–25°.
+   If following someone who walks lags behind, set `ki 0.1`.
+3. **Tune:** every tracking run writes a CSV to `%LOCALAPPDATA%\ARYA\vision\logs\`.
+   `tools\vision_plot_tracking.py` plots the newest one. Edit `vision.json` (`"tracking": {"kp": 0.6}`); it
+   reloads without a restart. `tools\vision_demo.py --sim` runs the same controller against a simulated camera,
+   with `--latency`, `--speed`, `--kp/--ki/--kd`.
+
+![Simulated tracking](docs/vision/tracking_sim.png)
+
+*Simulator, 1 s latency, noisy detections, calibration deliberately 15 % off.* A person standing 35° off-centre
+is centred in two moves with no overshoot for all three gain sets. Following someone walking at 4°/s, the
+default lags 7–13°; Ki 0.1 roughly halves that. Without counting the latency in the settle time, the same
+controller overshot by ~20° and kept correcting, which is why it assumes 1 s until calibration measures it.
+
+### Troubleshooting
+
+- **"My camera is offline" / nothing in the demo.** Check `ping <TAPO_HOST>` and that the laptop is on the same
+  subnet. RTSP needs the *Camera Account* (not your TP-Link login). A 401 in the log means wrong
+  `TAPO_USER`/`TAPO_PASSWORD`. ARYA retries with backoff (1 s … 60 s) and keeps working meanwhile.
+- **Pan/tilt or privacy don't work but video does.** pytapo needs `TAPO_CLOUD_PASSWORD`. Newer Tapo firmware
+  may also need *Third-Party Compatibility* switched on in the app (Me → Tapo Lab). `VISION_PTZ=onvif` moves
+  the camera via ONVIF instead, but can't cover the lens.
+- **High latency.** Wi-Fi signal is the usual cause: move the router or camera closer. The calibration prints the
+  measured latency; settling always waits at least move time + latency.
+- **Oscillation (steps alternate left/right).** Settling is too short for the real latency: re-run calibration, or
+  raise `settle_s`. **Overshoot:** lower `kp`. **Slow to centre:** raise `kp` (stay below ~0.9).
+- **Low FPS.** `camera status` reports it. Lower `VISION_FPS`, or raise `faces_every` / `gestures_every` in
+  `vision.json`. Measured on the Ryzen 7 5800H CPU: ~16 FPS with one person in view, ~11 with six. The models
+  use ~145 MB of RAM.
+
+---
+
 ## Tests & quality benchmark
 
 ```bash
 pip install -r requirements-dev.txt
-pytest                        # ~130 tests, no microphone/GPU needed; uses throwaway data
+pytest                        # all tests (incl. tests/vision, no camera needed), no microphone/GPU needed; uses throwaway data
 python -m arya.eval           # 59 golden questions through ARYA's real answer pipeline
 python -m arya.eval --tag control -v     # one topic, printing every answer
 ```
@@ -292,3 +392,7 @@ ARYA/
 - The `run_command` tool executes real Windows shell commands — use with caution.
 - Only one tool call is made per message (parallel tool calls are disabled).
 - Groq free-tier has rate limits; heavy use may hit daily token caps.
+- Room camera: tracking follows people moving up to ~5°/s (slow walking at a few metres); faster, it reports
+  the target lost and holds. Pan/tilt sign, field of view and latency must be calibrated per camera.
+- The InsightFace face models are licensed for non-commercial use, YOLOv8 is AGPL-3.0: fine for a personal
+  assistant, not for a product.
