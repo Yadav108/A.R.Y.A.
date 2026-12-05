@@ -9,6 +9,7 @@ Voice commands for the room camera, plugged into ARYA's turn pipeline (arya/core
   "who's there?" / "is anyone home?" / "is Sara here?"
   "remember my face" / "remember Sara's face" / "forget Sara's face"
   "track me" / "follow me" / "track Sara" / "stop tracking"
+  "what do you see?" / "describe the room"           one still: local model, or the cloud after a yes
   "look at me"                                       centre on you once, then stay still
   "camera status"
 
@@ -69,6 +70,10 @@ TRACK = re.compile(_PRE + r"(?:track|follow|keep\s+(?:an\s+eye\s+on|following|tr
 STOP_TRACK = re.compile(_PRE + r"(?:stop|quit|cancel)\s+(?:tracking|following)(?:\s+(?:me|him|her|them))?" + _END
                         + r"|" + _PRE + r"(?:don'?t|do\s+not)\s+follow\s+me" + _END, re.I)
 LOOK_AT_ME = re.compile(_PRE + r"(?:look|turn)\s+(?:at|towards?)\s+me" + _END, re.I)
+DESCRIBE = re.compile(_PRE + r"(?:what\s+(?:do|can)\s+you\s+see(?:\s+(?:now|in\s+the\s+room|right\s+now))?|"
+                      r"what\s+does\s+the\s+(?:room\s+)?camera\s+see|describe\s+(?:the|my)\s+room|"
+                      r"what(?:'s|\s+is)\s+(?:happening|going\s+on)\s+in\s+(?:the|my)\s+room|"
+                      r"look\s+around\s+and\s+tell\s+me\s+what\s+you\s+see)" + _END, re.I)
 STATUS = re.compile(_PRE + r"(?:(?:room\s+)?camera\s+(?:status|health|check)|"
                     r"(?:is|how(?:'s|\s+is))\s+the\s+(?:room\s+)?camera(?:\s+(?:on|working|online|doing))?)" + _END,
                     re.I)
@@ -119,7 +124,7 @@ def matches(message: str) -> bool:
         return True
     if _svc() is None:                     # the ambiguous ones only while the camera runs
         return False
-    if LOOK.match(text) or HOME.match(text) or LOOK_AT_ME.match(text):
+    if LOOK.match(text) or HOME.match(text) or LOOK_AT_ME.match(text) or DESCRIBE.match(text):
         return True
     m = IS_NAME_HERE.match(text)
     if m and vision.get() and vision.get().faces and m.group("name") in vision.get().faces.db:
@@ -237,6 +242,8 @@ async def _dispatch(text: str) -> Reply:
         return (f"Done. I've deleted {name.title()}'s face data." if gone
                 else f"I didn't have {name.title()}'s face saved."), []
 
+    if DESCRIBE.match(text):
+        return await _describe(s, text)
     if STOP_TRACK.match(text):
         was = await _run(s.stop_tracking)
         return ("Okay, I've stopped following." if was else "I wasn't following anyone."), []
@@ -288,6 +295,37 @@ async def _look(s: vision.VisionService, m: re.Match) -> str:
     if result.clipped:
         return f"Turned {direction} as far as I can."
     return "Okay."
+
+
+async def _describe(s: vision.VisionService, text: str) -> Reply:
+    """One stream1 still: shown in the app (memory only), then described locally or, after asking, by the cloud."""
+    from arya.core.audit import log_event
+    from arya.knowledge import visuals
+    from arya.vision import describe as D
+
+    cfg = s.settings.describe
+    image = D.downscale(await _run(s.still), cfg.max_side)
+    image_id = visuals._store(D.encode(image))
+    shown = ("VISUAL", {"type": "image", "id": image_id, "caption": "Room camera (kept in memory only)"})
+    log_event("room_camera_still", size=f"{image.shape[1]}x{image.shape[0]}", provider=cfg.provider)
+    if cfg.provider == "off":
+        return "Here's what the room camera sees; it's on the screen.", [shown]
+    if cfg.provider == "ollama":
+        try:
+            reply = await _run(D.OllamaDescriber(cfg.ollama_model).describe, D.encode(image, "jpeg"), "")
+        except Exception as exc:
+            log.warning("local vision model failed: %s", exc)
+            return ("Here's what the room camera sees; it's on the screen. The local vision model didn't answer "
+                    f"(is {cfg.ollama_model} pulled in Ollama?)."), [shown]
+        return reply, [shown]
+    from arya.core import policy, router
+    if not router.cloud_available():
+        return ("Here's what the room camera sees; it's on the screen. Describing a picture needs a vision model: "
+                "the cloud one isn't set up, or set VISION_DESCRIBE=ollama for a local one."), [shown]
+    return policy.offer("screen_vision", {"image_id": image_id, "question": "Describe briefly what this photo shows.",
+                                          "title": D.TITLE},
+                        "I've taken a picture with the room camera; it's on the screen. Want me to send this one "
+                        "picture to the cloud to describe it? Say yes or no."), [shown]
 
 
 def _who_text(seen: vision.Seen) -> str:
