@@ -290,6 +290,8 @@ async def preload_models() -> None:
                 await interrupt()
         service.bus.subscribe(GestureDetected, on_loop(ev_loop, act))
     vision.add_hook(vision_gestures)
+    vision.set_hooks(status=emit_status,                 # the app shows camera privacy; plain "privacy on" = offline too
+                     brain_offline=lambda: loop.call_soon_threadsafe(set_privacy_mode, "offline"))
     vision.connect(loop, announce, vision_notice)
 
     # Pre-synthesize the phrases ARYA says instantly (cached in tts.py).

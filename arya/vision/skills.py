@@ -11,6 +11,8 @@ Voice commands for the room camera, plugged into ARYA's turn pipeline (arya/core
   "track me" / "follow me" / "track Sara" / "stop tracking"
   "what do you see?" / "describe the room"           one still: local model, or the cloud after a yes
   "look at me"                                       centre on you once, then stay still
+  "camera privacy on/off" / "cover the camera"     lens mask + no processing (remembered); "privacy on" while the
+                                                   camera runs = camera privacy + ARYA's offline mode
   "camera status"
 
 Phrases that mean something else elsewhere ("look up …", "what do you see?", "look at me") are only taken while
@@ -74,6 +76,13 @@ DESCRIBE = re.compile(_PRE + r"(?:what\s+(?:do|can)\s+you\s+see(?:\s+(?:now|in\s
                       r"what\s+does\s+the\s+(?:room\s+)?camera\s+see|describe\s+(?:the|my)\s+room|"
                       r"what(?:'s|\s+is)\s+(?:happening|going\s+on)\s+in\s+(?:the|my)\s+room|"
                       r"look\s+around\s+and\s+tell\s+me\s+what\s+you\s+see)" + _END, re.I)
+CAMERA_PRIVACY = re.compile(_PRE + r"(?:(?:room\s+)?camera\s+privacy(?:\s+mode)?\s+(?P<a>on|off)|"
+                            r"(?:turn|switch)\s+(?P<b>on|off)\s+(?:the\s+)?(?:room\s+)?camera(?:'s)?\s+privacy"
+                            r"(?:\s+mode)?|(?P<c>enable|disable)\s+(?:the\s+)?camera\s+privacy(?:\s+mode)?|"
+                            r"(?P<d>cover|uncover)\s+the\s+(?:room\s+)?camera(?:\s+lens)?)" + _END, re.I)
+PLAIN_PRIVACY = re.compile(_PRE + r"(?:privacy(?:\s+mode)?\s+(?P<a>on|off)|(?:turn|switch)\s+(?P<b>on|off)\s+"
+                           r"(?:the\s+)?privacy(?:\s+mode)?|(?P<c>enable|disable)\s+(?:the\s+)?privacy(?:\s+mode)?)"
+                           + _END, re.I)
 STATUS = re.compile(_PRE + r"(?:(?:room\s+)?camera\s+(?:status|health|check)|"
                     r"(?:is|how(?:'s|\s+is))\s+the\s+(?:room\s+)?camera(?:\s+(?:on|working|online|doing))?)" + _END,
                     re.I)
@@ -115,6 +124,8 @@ def matches(message: str) -> bool:
         return True
     if not _configured():                  # no room camera: leave every other phrase to the rest of ARYA
         return False
+    if CAMERA_PRIVACY.match(text):
+        return True
     if REMEMBER_FACE.match(text) or FORGET_FACE.match(text) or CALIBRATE.match(text):
         return True
     if SAVE_PRESET.match(text) or WHO.match(text) or STOP_TRACK.match(text):
@@ -124,7 +135,8 @@ def matches(message: str) -> bool:
         return True
     if _svc() is None:                     # the ambiguous ones only while the camera runs
         return False
-    if LOOK.match(text) or HOME.match(text) or LOOK_AT_ME.match(text) or DESCRIBE.match(text):
+    if LOOK.match(text) or HOME.match(text) or LOOK_AT_ME.match(text) or DESCRIBE.match(text) \
+            or PLAIN_PRIVACY.match(text):
         return True
     m = IS_NAME_HERE.match(text)
     if m and vision.get() and vision.get().faces and m.group("name") in vision.get().faces.db:
@@ -170,6 +182,13 @@ async def handle(message: str, remote: bool = False) -> Reply | None:
     if not matches(message):
         return None
     text = message.strip()
+    privacy = _privacy_request(text)
+    if privacy is not None:
+        on, plain = privacy
+        if remote and not on:
+            return ("For privacy, the room camera can only be uncovered at the laptop. Say \"camera privacy off\" "
+                    "there."), []
+        return await _privacy(on, plain), []
     if remote and not any(p.match(text) for p in _REMOTE_OK):
         return ("For privacy I only move or use the room camera when you ask at the laptop. From here I can tell "
                 "you the camera status, or who's in the room."), []
@@ -178,6 +197,35 @@ async def handle(message: str, remote: bool = False) -> Reply | None:
     except VisionError as exc:
         log.info("%s -> %s", text, exc)
         return _error_text(exc), []
+
+
+def _privacy_request(text: str) -> tuple[bool, bool] | None:
+    """(on, plain) for a privacy command, else None. Plain "privacy on" only while the room camera runs."""
+    m = CAMERA_PRIVACY.match(text)
+    plain = False
+    if m is None and _svc() is not None:
+        m, plain = PLAIN_PRIVACY.match(text), True
+    if m is None:
+        return None
+    word = next(g for g in m.groups() if g).lower()
+    return word in {"on", "enable", "cover"}, plain
+
+
+async def _privacy(on: bool, plain: bool) -> str:
+    from arya.core.audit import log_event
+    _, lens = await _run(vision.set_privacy, on)
+    log_event("camera_privacy", on=on, lens=lens)
+    if on:
+        if plain:
+            await _run(vision.brain_offline)
+        text = ("Camera privacy on: the lens is covered and I've stopped watching." if lens else
+                "Camera privacy on: I've stopped watching, but I couldn't cover the lens on the camera itself.")
+        return text + (" My brain is in offline mode too." if plain else "")
+    text = ("Camera privacy off: the lens is uncovered." if lens else
+            "Camera privacy off. I couldn't change the lens setting on the camera itself.")
+    if plain:
+        text += " Offline mode stays on; switch back to Cloud in the app if you want it."
+    return text
 
 
 async def _dispatch(text: str) -> Reply:

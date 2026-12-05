@@ -27,8 +27,8 @@ from arya.vision.camera import CameraStream, CameraUnavailable, Frame
 from arya.vision.detectors.base import Detection, PersonDetector, assign_names
 from arya.vision.detectors.faces import FaceRecognizer
 from arya.vision.detectors.gestures import Debouncer, GestureRecognizer
-from arya.vision.events import (CameraOffline, EventBus, GestureDetected, PersonEntered, TrackingStopped,
-                                UnknownFace, on_loop)
+from arya.vision.events import (CameraOffline, EventBus, GestureDetected, PersonEntered, PrivacyChanged,
+                                TrackingStopped, UnknownFace, on_loop)
 from arya.vision.logs import get_logger
 from arya.vision.presence import FaceSighting, Greeter, PresenceMonitor
 from arya.vision.ptz import MoveResult, PTZError, PTZNotSupported, SafePTZ, build_ptz
@@ -330,6 +330,35 @@ class VisionService:
         self.tracker.stop("manual move")
         self._ptz(self.ptz.calibrate)
 
+    # ── privacy ──────────────────────────────────────────────────────────────
+
+    def set_privacy(self, on: bool) -> bool:
+        """Privacy on: stop tracking, cover the lens, close the stream, forget who was here; off: the reverse.
+        Remembered across restarts. Returns whether the camera's own lens mask followed (False over ONVIF or if the
+        camera didn't answer: processing stops either way)."""
+        lens = True
+        if on:
+            self.tracker.stop("privacy mode")
+            self.settings.privacy = True                     # first: the worker stops looking at once
+            self.camera.pause()
+            self.presence.reset()
+            with self._result_lock:
+                self._result = None
+        try:
+            self.ptz.set_privacy(on)
+        except (PTZError, PTZNotSupported) as exc:
+            lens = False
+            log.warning("lens privacy %s not set on the camera: %s", "on" if on else "off", exc)
+        if not on:
+            self.settings.privacy = False
+            self.camera.resume()
+            if self.running:
+                self.camera.start()
+        C.save_overrides({"privacy": on})
+        self.bus.publish(PrivacyChanged(on=on))
+        log.info("privacy %s (lens mask %s)", "on" if on else "off", "set" if lens else "not available")
+        return lens
+
     def _on_gesture(self, event: GestureDetected) -> None:
         if event.gesture == "open_palm":
             self.tracker.stop("open palm")
@@ -429,6 +458,9 @@ def _wire(service: VisionService) -> None:
     service.bus.subscribe(PersonEntered, on_loop(loop, greet))
     service.bus.subscribe(UnknownFace, on_loop(loop, unknown))
     service.bus.subscribe(TrackingStopped, on_loop(loop, stopped))
+    if _hooks.get("status"):
+        service.bus.subscribe(PrivacyChanged, on_loop(loop, lambda e: _hooks["status"](
+            f"ARYA_CAMERA_PRIVACY:{'on' if e.on else 'off'}")))
     for extra in _hooks.get("extra", []):
         extra(service, loop)
 
@@ -477,6 +509,27 @@ def set_enabled(on: bool) -> VisionService | None:
         service.stop()
         service.settings.enabled = False
     return service
+
+
+def set_privacy(on: bool) -> tuple[VisionService, bool]:
+    """Privacy by voice, whether or not the room camera is running (the Tapo may still stream to TP-Link's cloud,
+    so covering the lens matters even with ARYA's camera off)."""
+    service = _service or create()
+    return service, service.set_privacy(on)
+
+
+def brain_offline() -> None:
+    """Plain "privacy on": also ARYA's offline mode (the server installs the real switch, which tells the app)."""
+    switch = _hooks.get("brain_offline")
+    if switch is not None:
+        switch()
+        return
+    import arya.core.llm as llm
+    llm.ARYA_MODE = "offline"
+
+
+def set_hooks(**hooks: Callable) -> None:
+    _hooks.update(hooks)
 
 
 def shutdown() -> None:
