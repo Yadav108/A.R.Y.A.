@@ -231,3 +231,36 @@ def angle_wrap(deg: float) -> float:
 
 def rms(values: list[float]) -> float:
     return math.sqrt(sum(v * v for v in values) / len(values)) if values else 0.0
+
+
+@dataclass
+class TraceRow:
+    t: float
+    state: str
+    err_pan: float | None          # ground truth offset of the target from the optical axis, degrees
+    err_tilt: float | None
+    cam_pan: float
+    cam_tilt: float
+
+
+def run_tracking(plant: SimulatedPTZPlant, tracker, clock: SimClock, seconds: float, fps: float = 10.0,
+                 dt: float = 0.01, on_frame: Callable[[float], None] | None = None) -> list[TraceRow]:
+    """Drive a TrackingController with simulated frames at `fps` for `seconds`; returns a ground-truth trace."""
+    from arya.vision.tracking import Observation
+
+    trace: list[TraceRow] = []
+    next_frame = clock.t
+    end = clock.t + seconds
+    size = (plant.cfg.width, plant.cfg.height)
+    while clock.t < end:
+        if clock.t >= next_frame - 1e-9:
+            if on_frame:
+                on_frame(clock.t)
+            tracker.update(Observation(plant.detections(clock.t), clock.t, size))
+            err = plant.true_error(clock.t)
+            cam = plant.position(clock.t)
+            trace.append(TraceRow(clock.t, tracker.state.value, err[0] if err else None, err[1] if err else None,
+                                  cam[0], cam[1]))
+            next_frame += 1.0 / fps
+        clock.advance(dt)
+    return trace
