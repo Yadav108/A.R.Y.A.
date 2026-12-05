@@ -2557,6 +2557,24 @@ async def _turn_pipeline(message: str):
             return
         pending = None                                   # something else: the suggestion lapses
 
+    try:                                                # the room camera: "look left", "who's there?", "track me"
+        from arya.vision import skills as _vision            # (arya/vision/skills.py; off unless set up)
+        seeing = (await _vision.handle(message, remote=policy.remote_turn.get())
+                  if _vision.matches(message) else None)
+    except Exception as exc:
+        print(f"Room camera skipped: {type(exc).__name__}: {exc}")
+        seeing = None
+    if seeing:
+        _instant("room camera")
+        reply, artifacts = seeing
+        for kind, payload in artifacts:
+            emit_artifact(kind, payload)
+        save_message("user", message)
+        save_message("assistant", reply)
+        async for sentence in _clean_stream(_aiter_text(reply)):
+            yield sentence
+        return
+
     try:                                                # "note: …", "remember to …", voice notes, "what's in my inbox?"
         from arya.core import capture as _capture
         captured = (await _capture.handle(message, remote=policy.remote_turn.get())

@@ -272,6 +272,13 @@ async def preload_models() -> None:
     add_status_listener(phone.note_event)
     asyncio.create_task(phone.run())
 
+    from arya.vision import service as vision        # the room camera (off unless ARYA_VISION=1 or "camera on")
+
+    def vision_notice(text: str) -> None:            # "someone I don't recognise…": app + phone, not spoken
+        phone.push_event("camera", "Room camera", text)
+        emit_status("NOTIFY:" + text)
+    vision.connect(loop, announce, vision_notice)
+
     # Pre-synthesize the phrases ARYA says instantly (cached in tts.py).
     async def _warm_cache() -> None:
         for phrase in (*WAKE_ACKS, *THANKS_ACKS, NIGHT_ACK):
@@ -290,6 +297,13 @@ async def preload_models() -> None:
     where = "this computer only" if security.is_loopback_bind() else f"NETWORK ({security.HOST}) — token required"
     print(f"Security: accepting connections from {where}; actions logged to {LOG_FILE}")
     log_event("server_start", host=security.HOST, port=security.PORT)
+
+
+@app.on_event("shutdown")
+async def stop_room_camera() -> None:
+    """Ctrl+C / quit: join the room camera's threads and close its stream."""
+    from arya.vision import service as vision
+    await asyncio.to_thread(vision.shutdown)
 
 
 async def _warm_up_or_keep_trying() -> None:

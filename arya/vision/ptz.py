@@ -40,6 +40,7 @@ class PTZController(Protocol):
     def save_preset(self, name: str) -> None: ...
     def goto_preset(self, name: str) -> None: ...
     def home(self) -> None: ...                             # back to the reference position (0, 0)
+    def calibrate(self) -> None: ...                        # full motor recalibration (resyncs the position)
     def set_privacy(self, on: bool) -> None: ...
     def get_privacy(self) -> bool: ...
 
@@ -103,7 +104,10 @@ class TapoPTZ:
         if any(n.lower() == "home" for n in self.list_presets()):
             self.goto_preset("home")
         else:
-            self._call(lambda t: t.calibrateMotor())
+            self.calibrate()
+
+    def calibrate(self) -> None:
+        self._call(lambda t: t.calibrateMotor())
 
     def set_privacy(self, on: bool) -> None:
         self._call(lambda t: t.setPrivacyMode(on))
@@ -173,6 +177,9 @@ class OnvifPTZ:
         except PTZError:
             self.goto_preset("home")
 
+    def calibrate(self) -> None:
+        self._call("GotoHomePosition")
+
     def set_privacy(self, on: bool) -> None:
         raise PTZNotSupported("lens privacy mode needs pytapo (VISION_PTZ=tapo)")
 
@@ -196,6 +203,9 @@ class NullPTZ:
         raise PTZNotSupported("no pan/tilt")
 
     def home(self) -> None:
+        raise PTZNotSupported("no pan/tilt")
+
+    def calibrate(self) -> None:
         raise PTZNotSupported("no pan/tilt")
 
     def set_privacy(self, on: bool) -> None:
@@ -320,6 +330,12 @@ class SafePTZ:
     def home(self) -> None:
         """Back to the reference position; resets the integrated position to (0, 0)."""
         self._exclusive(self.inner.home, self.settings.home_s)
+        self.pan, self.tilt = 0.0, 0.0
+        self.position_known = True
+
+    def calibrate(self) -> None:
+        """Full motor recalibration (a sweep end to end); the position is (0, 0) afterwards."""
+        self._exclusive(self.inner.calibrate, self.settings.home_s)
         self.pan, self.tilt = 0.0, 0.0
         self.position_known = True
 
