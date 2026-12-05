@@ -19,3 +19,10 @@ arya/models/wakeword/user_samples_*/
 arya/models/wakeword/*.prev.*
 # Vosk offline speech model: downloaded by the Android build, not committed
 android/app/src/main/assets/model-en/
+
+# Room camera models (tools/vision_models.py downloads them) and scratch
+arya/models/vision/
+tests/_tmp_vision/
+# Face embeddings and tracking logs live in %LOCALAPPDATA%\ARYAision\, never here
+/faces/
+/vision_logs/
