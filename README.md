@@ -37,6 +37,11 @@ All conversation history and notes are stored locally in a SQLite database.
 - Streaming responses with live audio playback
 - 20-message conversation history (persisted in SQLite)
 - Push-to-talk interface in the browser
+- Learns from its own mistakes: a correction or "it didn't work" becomes a lesson, checked against the routing
+  benchmark and retired automatically if it misfires (`arya/memory/lessons.py`; "what have you learned from your
+  mistakes?", "when I say NICOS I mean …", `python -m arya.eval --lessons`)
+- Stop button when memory runs out: ARYA can't hear "stop" then, so the watchdog shows a small panel that silences
+  ARYA and unloads the language model, or restarts ARYA (`arya/desktop/memguard.py`)
 
 ### Tools
 
@@ -236,6 +241,8 @@ Quiz me on 5 questions on state space
 Take a note: review Laplace transforms before Thursday
 What's in my clipboard?
 Morning briefing
+When I say NICOS I mean the neutron instrument control system
+What have you learned from your mistakes?
 ```
 
 ---

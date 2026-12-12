@@ -131,6 +131,8 @@ def main() -> int:
                     help="the dialogue benchmark (dialogues.yaml): follow-ups that refer back (it, again, didn't work)")
     ap.add_argument("--learning", action="store_true",
                     help="the learning benchmark (learning.yaml): what ARYA learns from conversations")
+    ap.add_argument("--lessons", action="store_true",
+                    help="replay the lessons ARYA learned from its mistakes (your lessons.db, read only) as tests")
     args = ap.parse_args()
     if args.regrade:
         return _regrade()
@@ -142,6 +144,11 @@ def main() -> int:
     os.environ["ARYA_CLOUD_OFFER"] = "0"            # measure answers, not "shall I ask the cloud?" offers
     os.environ["ARYA_BANDITS"] = "0"                # benchmark turns must not teach your style learner, and every
                                                     # run answers the same way (arya/core/bandit.py)
+    lessons_db = None
+    if args.lessons:                                # your real lessons, copied before ARYA's settings are isolated
+        lessons_db = Path(os.getenv("ARYA_DATA_DIR") or Path(os.getenv("LOCALAPPDATA") or Path.home()) / "ARYA") \
+            / "lessons.db"                          # (arya/memory/lessons.py: _db_path; not imported this early)
+    os.environ["ARYA_LESSONS"] = "0"                # benchmark turns must not teach or apply lessons
     sys.path.insert(0, str(HERE.parents[1]))
 
     import yaml
@@ -152,6 +159,8 @@ def main() -> int:
         return _routes(args.verbose)
     if args.dialogues:
         return _dialogues(args.verbose)
+    if args.lessons:
+        return _lessons_replay(lessons_db, args.verbose)
     if args.learning:
         from arya.eval import learning as learning_eval
         return learning_eval.run(args.verbose)
@@ -249,6 +258,18 @@ def _dialogues(verbose: bool = False) -> int:
     print("\nDialogues — follow-ups that refer back to the conversation")
     passed, total, _ = routing.run_dialogues(verbose)
     print(f"Dialogues: {passed}/{total} turns = {100.0 * passed / total:.0f} %")
+    return 0 if passed == total else 2
+
+
+def _lessons_replay(db, verbose: bool = False) -> int:
+    from arya.eval import routing
+
+    print("\nLessons — each lesson ARYA learned from a mistake, replayed as a test")
+    passed, total, _ = routing.run_lessons(db, verbose)
+    if not total:
+        print("No active lessons yet.")
+        return 0
+    print(f"Lessons: {passed}/{total} = {100.0 * passed / total:.0f} %")
     return 0 if passed == total else 2
 
 

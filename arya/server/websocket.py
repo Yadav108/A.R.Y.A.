@@ -431,6 +431,18 @@ async def api_mute(request: Request) -> JSONResponse:
     return JSONResponse({"ok": ok})
 
 
+@app.post("/api/stop")
+async def api_stop(request: Request) -> JSONResponse:
+    """The Stop button (arya/desktop/memguard.py, shown when memory runs out): silence ARYA and cancel the turn,
+    like a spoken "stop" — which ARYA can't hear while the wake-word listener fails for lack of memory."""
+    if not _authorised(request):
+        return _deny()
+    speaker.stop()
+    await interrupt()
+    print("Stopped by the Stop button")
+    return JSONResponse({"ok": True})
+
+
 @app.post("/api/mode")
 async def api_mode(request: Request) -> JSONResponse:
     if not _authorised(request):

@@ -56,6 +56,8 @@ def _sandbox(rec: Recorder) -> None:
     phone._state = phone._State()
     from arya.core import capture
     capture.DB_OVERRIDE = tmp / "inbox.db"           # captures and voice notes: a scratch inbox
+    from arya.memory import lessons
+    lessons.DB_OVERRIDE = tmp / "lessons.db"         # "when I say X I mean Y" must not teach your real ARYA
     from arya.tools import notes as _notes
 
     async def fake_note(content, tag="general"):
@@ -328,3 +330,50 @@ def run_dialogues(verbose: bool = False) -> tuple[int, int, list[str]]:
                 failures.append(f"{d['name']}: {say!r}: " + "; ".join(problems))
     _reset()
     return passed, total, failures
+
+
+def run_lessons(db, verbose: bool = False) -> tuple[int, int, list[str]]:
+    """Every active lesson in your lessons.db (a copy; the real one is never written) as a test: a redo lesson's
+    trigger must now reach the route that fixed it, and a meaning must reach the model's instructions."""
+    import shutil
+    import sqlite3
+
+    from arya.core.embedder import load_embedder
+    from arya.memory import lessons
+
+    if db is None or not Path(db).exists():
+        return 0, 0, []
+    copy = Path(tempfile.mkdtemp(prefix="arya_lessons_")) / "lessons.db"
+    shutil.copy(db, copy)
+    with sqlite3.connect(copy) as c:
+        c.row_factory = sqlite3.Row
+        rows = c.execute("SELECT * FROM lessons WHERE status='active' ORDER BY id").fetchall()
+    if not rows:
+        return 0, 0, []
+    load_embedder()
+    rec = Recorder()
+    _sandbox(rec)
+    lessons.DB_OVERRIDE, lessons.ENABLED = copy, True
+    passed, failures = 0, []
+    try:
+        for r in rows:
+            _reset()
+            if r["kind"] == "meaning":
+                ok = r["target"] in lessons.prompt_block(f"tell me about {r['trig']}")
+                got = "in the instructions" if ok else "missing from the instructions"
+            else:
+                try:
+                    got, _ = asyncio.run(_turn(r["trig"]))
+                except Exception as exc:
+                    got = f"(error) {type(exc).__name__}"
+                ok = got == r["route"]
+            passed += ok
+            line = f"{r['id']:4}. {'PASS' if ok else 'FAIL'}  {r['trig'][:50]:50} → {got}"
+            if not ok:
+                failures.append(f"lesson {r['id']} {r['trig']!r}: {got}, expected {r['route'] or r['target']}")
+            if verbose or not ok:
+                print(line)
+    finally:
+        lessons.ENABLED = False
+        _reset()
+    return passed, len(rows), failures

@@ -24,6 +24,9 @@ if __name__ == "__main__":
 
         main([a for a in sys.argv[1:] if a != "--child"])
     else:
+        from arya.desktop import memguard
         from arya.desktop.supervisor import supervise
 
-        sys.exit(supervise([a for a in sys.argv[1:]]))
+        # A Stop button for when memory runs out and ARYA can't hear "stop" (arya/desktop/memguard.py).
+        memguard.start(int(os.getenv("ARYA_PORT", "8000")))
+        sys.exit(supervise([a for a in sys.argv[1:]], on_start=memguard.set_child))

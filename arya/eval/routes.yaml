@@ -147,6 +147,15 @@ routes:
   - {say: "how far are the lecture transcriptions?", route: lectures}
   - {say: "remember that I prefer short answers", route: profile}
   - {say: "what do you remember about me?", route: learning}   # told + learned (PR 3)
+  # Lessons from ARYA's own mistakes (arya/memory/lessons.py)
+  - {say: "What have you learned from your mistakes?", route: lessons}
+  - {say: "show me your lessons", route: lessons}
+  - {say: "When I say NICOS I mean the neutron instrument control system.", route: lessons, reply: "neutron instrument"}
+  - {say: "Remember that PTZ stands for pan tilt zoom", route: lessons}
+  - {say: "forget lesson 2", route: lessons}
+  - {say: "How often do you repeat mistakes?", route: lessons}
+  - {say: "what have you learned about me?", route: learning}
+  - {say: "what does MCP stand for?", route: model}
   - {say: "when I say start my day, give me the briefing and play focus music", route: routines}
   - {say: "what routines do I have?", route: routines}
   - {say: "no morning briefing", route: nudge settings}

@@ -169,6 +169,54 @@ Benchmarks and tests run with `ARYA_BANDITS=0`, so they neither learn nor vary.
 **Limits.** The rewards are hand-designed (reward model v0). Next step: check them against
 outcomes once a few hundred decisions are logged, then fit them.
 
+## Learning from its own mistakes: lessons (v1)
+
+**Gap.** Learned memories (Problem 3) say what is true about the user. Nothing recorded what ARYA got
+*wrong*, so the same mistake could come back. In the history, "MCP" was misread as "Master of Computer
+Programming" in a brainstorm. The user corrected it ("No, I'm speaking of model context protocol"),
+and it came up again in a later conversation. Routes in `routes.yaml` marked "from-log" were added by
+hand. That is the same loop, run manually.
+
+**Method** (`arya/memory/lessons.py`). A closed loop around every outer turn, with no model calls:
+1. **Journal.** One row per turn in `%LOCALAPPDATA%\ARYA\lessons.db`: what was said, what ARYA
+   understood, the route, the reply and the latency.
+2. **Outcome.** The next move grades the turn before it:
+   - corrected / complained: rules
+   - rephrased: MiniLM ≥ 0.72 within 60 s
+   - not for ARYA
+   - fine: anything else, or silence
+   "No" to a question ARYA asked counts as an answer, never as a correction.
+3. **Lessons.**
+   - *Meaning:* the acronym in the previous request must be spelled by the initials of the correction
+     ("MCP" ↔ model context protocol). The meaning is then given to the local model whenever the term
+     comes up. "When I say X I mean Y" teaches a meaning directly.
+   - *Redo:* a failed request, followed by a fix that worked, through a handler that is safe to run
+     again. Next time, nearly the same words (MiniLM ≥ 0.90) with the same numbers run the fix.
+4. **Gate.** A redo lesson is rejected if its trigger is ≥ 0.86 similar to a benchmark sentence
+   (`routes.yaml` and `dialogues.yaml`) that must go to another route. It needs one explicit
+   correction or complaint, or two silent rephrases. Only trusted turns teach (as in Problem 3).
+5. **Self-retirement.** Each time a lesson is applied, the next move grades it. A lesson retires
+   itself after two misfires, if it has misfired more often than it has worked.
+6. **Lessons become tests.** `python -m arya.eval --lessons` replays every active lesson in the
+   routing sandbox, on a copy of the database.
+
+**Metric.** The *repeat-mistake rate* is the share of failed turns whose request is ≥ 0.90 similar
+to an earlier failed one (`python -m arya.research.lessons_report`).
+
+**Baseline** (`--history`, 1,059 graded user turns, Apr–Dec 2026, before lessons existed): 16 turns
+needed fixing (1.5 %: 5 corrected, 3 complained, 8 rephrased), and 1 was a repeat mistake (6.2 %). The
+same pass would have learned **MCP = model context protocol** from the first correction, before the
+second misreading. This baseline is a lower bound. Old history has no routes, and the conservative
+rules miss silent failures.
+
+**Limits.**
+- Redo lessons generalise only to near-identical wording; that is deliberate for v1, because
+  parameters are copied.
+- Outcome rules are untested against a labelled set.
+
+**Next.** Label about 200 journal turns and measure outcome precision. Then move handlers to a skill
+registry, so a lesson can target a route and not a sentence.
+
 ## Next problems (planned)
 
 4. **Intent routing accuracy.** Extend the routing benchmark from the log's misroutes, and mine
