@@ -9,7 +9,7 @@ import pytest
 from arya.desktop import memguard as M
 
 OK = (2000, 3000)                      # (free RAM MB, free commit MB)
-LOW_COMMIT = (900, 300)                # what makes the wake-word listener fail on this laptop
+LOW_COMMIT = (900, 150)                # what makes the wake-word listener fail on this laptop
 LOW_RAM = (120, 3000)
 
 
@@ -78,7 +78,7 @@ def test_emergency_stop_silences_arya_and_unloads_the_model(monkeypatch):
                     ("127.0.0.1:11434/api/generate", {"model": "qwen2.5:3b", "keep_alive": 0})]
     from arya.server import security
     assert http.calls[0][2].get("X-arya-token") == security.TOKEN
-    assert text == "Stopped ARYA. Unloaded qwen2.5:3b, freed 2.3 GB."
+    assert text == "Stopped ARYA. Unloaded qwen2.5:3b, freed 2.5 GB."
 
 
 def test_emergency_stop_still_frees_memory_when_arya_is_too_starved_to_answer(monkeypatch):
@@ -153,3 +153,23 @@ def test_stop_endpoint_cancels_and_needs_the_token(monkeypatch):
     r = client.post("/api/stop", headers={"x-arya-token": security.TOKEN})
     assert r.status_code == 200 and r.json() == {"ok": True}
     assert events == ["speaker.stop", "interrupt"]
+
+
+def test_no_alarm_while_arya_starts():
+    g = M.Gauge()
+    assert [g.update(*LOW_COMMIT, starting=True) for _ in range(5)] == [None] * 5
+    assert run(g, [LOW_COMMIT, LOW_COMMIT]) == [None, "show"]  # after the grace: two checks again
+
+
+def test_startup_grace_follows_the_child(monkeypatch):
+    monkeypatch.setattr(M.time, "monotonic", lambda: 1000.0)
+    M.set_child(object())
+    assert M.starting(1000.0 + M.STARTUP_GRACE_S - 1) and not M.starting(1000.0 + M.STARTUP_GRACE_S + 1)
+
+
+def test_normal_running_memory_never_alarms_and_clears_the_panel():
+    normal = (576, 796)                                         # measured with ARYA running, 2026-12-12
+    g = M.Gauge()
+    assert run(g, [normal] * 10) == [None] * 10
+    run(g, [LOW_COMMIT, LOW_COMMIT])
+    assert run(g, [normal] * 5)[-1] == "hide"
