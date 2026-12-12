@@ -10,7 +10,7 @@ Every 2 s it reads two numbers from Windows (GlobalMemoryStatusEx, no extra pack
   * free RAM, and
   * free commit: how much more memory programs may still reserve. This is the one that runs out on this
     laptop (5.9 GB RAM, ~21 GB commit limit) and makes allocations fail.
-When either one stays critical for two checks, a small always-on-top panel appears in the bottom-right corner:
+When either one stays critical for two checks (not in ARYA's first 3 minutes, while models load), a small always-on-top panel appears in the bottom-right corner:
 
     Memory is almost full - ARYA can't hear you.     [Stop & free memory]  [Restart ARYA]  [Hide]
 
@@ -21,7 +21,7 @@ When either one stays critical for two checks, a small always-on-top panel appea
   * Hide: hides the panel until memory has recovered and runs out again.
 The panel hides itself once memory has clearly recovered. Nothing happens automatically: you decide.
 
-Settings: ARYA_OOM_COMMIT_MB (default 600) and ARYA_OOM_RAM_MB (default 200) are the thresholds;
+Settings: ARYA_OOM_COMMIT_MB (default 300) and ARYA_OOM_RAM_MB (default 200) are the thresholds;
 ARYA_MEMGUARD=0 turns the guard off.
 """
 from __future__ import annotations
@@ -34,9 +34,12 @@ import time
 import urllib.request
 
 ENABLED = os.getenv("ARYA_MEMGUARD", "1") != "0"
-SHOW_COMMIT_MB = int(os.getenv("ARYA_OOM_COMMIT_MB", "600"))
+SHOW_COMMIT_MB = int(os.getenv("ARYA_OOM_COMMIT_MB", "300"))
 SHOW_RAM_MB = int(os.getenv("ARYA_OOM_RAM_MB", "200"))
-HIDE_COMMIT_MB = SHOW_COMMIT_MB + 400      # hysteresis: well clear of the threshold before the panel goes
+HIDE_COMMIT_MB = SHOW_COMMIT_MB + 300      # hysteresis: well clear of the threshold before the panel goes
+# 2026-12-12: ARYA running normally leaves 0.8-1.2 GB commit free; loading the model at startup dipped to 464 MB
+# (no MemoryError) and showed the panel by mistake. Hence 300 MB, and no alarm while ARYA starts.
+STARTUP_GRACE_S = 180                      # models load for the first minutes after ARYA (re)starts
 HIDE_RAM_MB = SHOW_RAM_MB + 200
 CHECK_MS = 2000
 SHOW_AFTER = 2                             # critical for 2 checks in a row (4 s): not a one-off spike
@@ -79,9 +82,9 @@ class Gauge:
         self.dismissed = False             # "Hide" pressed: stay hidden until memory recovers
         self._bad = self._good = 0
 
-    def update(self, ram_mb: int, commit_mb: int) -> str | None:
-        """'show' / 'hide' when the panel should change, else None."""
-        critical = ram_mb < SHOW_RAM_MB or commit_mb < SHOW_COMMIT_MB
+    def update(self, ram_mb: int, commit_mb: int, starting: bool = False) -> str | None:
+        """'show' / 'hide' when the panel should change, else None. While ARYA starts, low memory is expected."""
+        critical = (ram_mb < SHOW_RAM_MB or commit_mb < SHOW_COMMIT_MB) and not starting
         recovered = ram_mb >= HIDE_RAM_MB and commit_mb >= HIDE_COMMIT_MB
         self._bad = self._bad + 1 if critical else 0
         self._good = self._good + 1 if recovered else 0
@@ -212,7 +215,7 @@ class _Panel:
     def _tick(self) -> None:
         try:
             ram, commit = memory()
-            change = self.gauge.update(ram, commit)
+            change = self.gauge.update(ram, commit, starting=starting())
             if change == "show":
                 _log(f"critical ({ram} MB RAM, {commit} MB commit free) — showing the Stop button")
                 self.show(ram, commit)
@@ -260,12 +263,16 @@ class _Panel:
         self.root.withdraw()
 
 
-_child: dict = {"proc": None}
+_child: dict = {"proc": None, "since": float("-inf")}
 
 
 def set_child(proc) -> None:
-    """The watchdog's current ARYA process (for "Restart ARYA")."""
-    _child["proc"] = proc
+    """The watchdog's current ARYA process (for "Restart ARYA"); its start begins the startup grace."""
+    _child["proc"], _child["since"] = proc, time.monotonic()
+
+
+def starting(now: float | None = None) -> bool:
+    return (now if now is not None else time.monotonic()) - _child["since"] < STARTUP_GRACE_S
 
 
 def restart_child() -> bool:
