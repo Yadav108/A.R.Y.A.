@@ -51,9 +51,11 @@ object Api {
 
     /** One spoken request: the WAV up, then ARYA's answer as it happens — one JSON object per line
      *  ({"type": "heard" | "say" | "done", …}), handed to [onEvent] on this (background) thread. */
-    fun voice(base: String, key: String, wav: ByteArray, onEvent: (JSONObject) -> Unit) {
-        val req = request(base, "/api/voice", key)
-            .post(wav.toRequestBody("audio/wav".toMediaType())).build()
+    fun voice(base: String, key: String, wav: ByteArray, screenApp: String? = null, onEvent: (JSONObject) -> Unit) {
+        val builder = request(base, "/api/voice", key)
+        // Opened over another app: only its name; the laptop asks for the screen if the question is about it.
+        if (!screenApp.isNullOrBlank()) builder.header("X-ARYA-Screen", screenApp.filter { it.code in 32..126 }.take(60))
+        val req = builder.post(wav.toRequestBody("audio/wav".toMediaType())).build()
         client.newCall(req).execute().use { r ->
             if (r.code == 401) throw Unpaired()
             if (!r.isSuccessful) {
@@ -66,6 +68,12 @@ object Api {
                 if (line.isNotBlank()) onEvent(JSONObject(line))
             }
         }
+    }
+
+    /** The screen's text, sent only when the laptop asked for it ({"type": "screen"} during a voice turn). */
+    fun screen(base: String, key: String, text: String, app: String): JSONObject {
+        val body = JSONObject().put("text", text).put("app", app).toString()
+        return call(request(base, "/api/screen", key).post(body.toRequestBody("application/json".toMediaType())).build())
     }
 
     fun action(base: String, key: String, id: Long, action: String, minutes: Int = 10): JSONObject {

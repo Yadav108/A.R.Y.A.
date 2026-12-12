@@ -304,7 +304,7 @@ object PhoneBrainEngine {
 
     /** Answers on a background thread. `onSentence` gets each finished sentence as it is written (to speak it
      *  straight away); `onDone` gets the whole answer, or null if the model couldn't run. */
-    fun answer(ctx: Context, question: String, history: List<PhoneBrain.Turn>, city: String?,
+    fun answer(ctx: Context, question: String, history: List<PhoneBrain.Turn>, city: String?, screen: ScreenContext.Screen?,
                onSentence: (String) -> Unit, onDone: (String?) -> Unit) {
         thread(name = "arya-brain") {
             if (!warm(ctx)) { onDone(null); return@thread }
@@ -322,7 +322,7 @@ object PhoneBrainEngine {
                             .build())
                     session = s
                     try {
-                        s.addQueryChunk(PhoneBrain.prompt(question, history, ZonedDateTime.now(), city))
+                        s.addQueryChunk(PhoneBrain.prompt(question, history, ZonedDateTime.now(), city, screen))
                         s.generateResponseAsync { partial, _ ->
                             raw.append(partial)
                             val text = PhoneBrain.clean(raw.toString())

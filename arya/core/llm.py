@@ -2992,7 +2992,7 @@ async def _turn_pipeline(message: str):
         from arya.tools import screen as _screen
         from arya.tools import webcam as _webcam             # "what am I holding?": the webcam, only when asked
         on_screen = (await _webcam.handle(message, remote=policy.remote_turn.get()) if _webcam.matches(message)
-                     else await _screen.handle(message))
+                     else await _screen.handle(message, remote=policy.remote_turn.get()))
     except Exception as exc:
         print(f"Screen reading skipped: {type(exc).__name__}: {exc}")
         on_screen = None
