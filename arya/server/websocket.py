@@ -1232,7 +1232,7 @@ async def _maybe_suggest_mode(message: str) -> None:
 PHONE_SPOKEN_SENTENCES = MAX_SPOKEN_SENTENCES or 6        # more than this: the rest is text on the phone
 
 
-async def phone_voice_turn(audio) -> AsyncIterator[dict]:
+async def phone_voice_turn(audio, screen_app: str = "") -> AsyncIterator[dict]:
     """You spoke into the ARYA app (arya/server/phone.py /api/voice): 16 kHz mono float32 audio in; out, as they
     happen: {"type": "heard"}, then one {"type": "say"} per sentence with ARYA's voice (base64 WAV), then
     {"type": "done"}. The same Whisper and the same voice as on the laptop, nothing spoken on the laptop; files,
@@ -1272,6 +1272,14 @@ async def phone_voice_turn(audio) -> AsyncIterator[dict]:
                    "mime": "audio/wav"}
         yield {"type": "done", "confirm": False, "listen": action.get("action") == "ask"}
         return
+    if screen_app:                    # opened over another app: is this about its screen? then ask the phone for it
+        from arya.server import phone as _phone
+        from arya.tools import screen
+        if screen.wants_phone_screen(text):
+            fut = _phone.expect_screen()
+            yield {"type": "screen"}
+            got = await _phone.wait_for_screen(fut)
+            print(f"Phone voice: screen of {screen_app!r} {'received' if got else 'not sent in time'}")
     refusal = policy.remote_refusal(text)
     if refusal:
         audio_out = await _synthesize(refusal)

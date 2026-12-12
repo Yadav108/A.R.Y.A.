@@ -52,12 +52,65 @@ class AssistSessionService : VoiceInteractionSessionService() {
     override fun onNewSession(args: Bundle?): VoiceInteractionSession = AssistSession(this)
 }
 
+/** Opened over another app: the Talk panel slides up over it, and Android hands ARYA that app's screen (text only,
+ *  when "Use text from screen" is on in the digital-assistant settings) for "what does this say?" (ScreenContext.kt).
+ *  The session draws nothing itself (UI off), so it never covers the panel; it ends once the screen has arrived. */
 class AssistSession(ctx: Context) : VoiceInteractionSession(ctx) {
+    private val ui = android.os.Handler(android.os.Looper.getMainLooper())
+    private val end = Runnable { hide() }
+
+    override fun onCreate() {
+        super.onCreate()
+        setUiEnabled(false)
+    }
+
     override fun onShow(args: Bundle?, showFlags: Int) {
         super.onShow(args, showFlags)
-        startAssistantActivity(Intent(context, TalkActivity::class.java))
+        ScreenContext.clear()
+        val withScreen = showFlags and SHOW_WITH_ASSIST != 0
+        startAssistantActivity(Intent(context, TalkActivity::class.java).putExtra(TalkActivity.EXTRA_ASSIST, true))
+        ui.postDelayed(end, if (withScreen) 4000L else 0L)            // the screen comes a moment later (or never)
+    }
+
+    @Deprecated("Deprecated in Java")
+    @Suppress("DEPRECATION")
+    override fun onHandleAssist(data: Bundle?, structure: android.app.assist.AssistStructure?,
+                                content: android.app.assist.AssistContent?) {
+        if (structure != null) {
+            val pkg = structure.activityComponent?.packageName
+            val app = try {
+                pkg?.let { context.packageManager.getApplicationLabel(context.packageManager.getApplicationInfo(it, 0)).toString() }
+            } catch (e: Exception) { null } ?: "an app"
+            if (pkg != context.packageName) {                          // never ARYA's own screen
+                ScreenContext.set(app, (0 until structure.windowNodeCount).map {
+                    ViewNodeAdapter(structure.getWindowNodeAt(it).rootViewNode) })
+            }
+        }
+        ui.removeCallbacks(end)
         hide()
     }
+
+    override fun onHide() {
+        ui.removeCallbacks(end)
+        super.onHide()
+    }
+}
+
+/** Android's view tree as ScreenContext.Node; password fields are flagged so they are never read. */
+private class ViewNodeAdapter(private val n: android.app.assist.AssistStructure.ViewNode) : ScreenContext.Node {
+    override val text: String? get() = n.text?.toString()
+    override val hint: String? get() = n.hint
+    override val isPassword: Boolean get() {
+        val type = n.inputType
+        val cls = type and android.text.InputType.TYPE_MASK_CLASS
+        val variation = type and android.text.InputType.TYPE_MASK_VARIATION
+        return (cls == android.text.InputType.TYPE_CLASS_TEXT && variation in setOf(
+            android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD, android.text.InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD,
+            android.text.InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD)) ||
+            (cls == android.text.InputType.TYPE_CLASS_NUMBER &&
+                variation == android.text.InputType.TYPE_NUMBER_VARIATION_PASSWORD)
+    }
+    override val children: List<ScreenContext.Node> get() = (0 until n.childCount).map { ViewNodeAdapter(n.getChildAt(it)) }
 }
 
 /** Android requires an assistant to name a speech recognizer; ARYA's listening happens on the laptop, so other
