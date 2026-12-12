@@ -40,6 +40,8 @@ All conversation history and notes are stored locally in a SQLite database.
 - Learns from its own mistakes: a correction or "it didn't work" becomes a lesson, checked against the routing
   benchmark and retired automatically if it misfires (`arya/memory/lessons.py`; "what have you learned from your
   mistakes?", "when I say NICOS I mean …", `python -m arya.eval --lessons`)
+- Stop button when memory runs out: ARYA can't hear "stop" then, so the watchdog shows a small panel that silences
+  ARYA and unloads the language model, or restarts ARYA (`arya/desktop/memguard.py`)
 
 ### Tools
 

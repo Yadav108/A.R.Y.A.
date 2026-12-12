@@ -11,6 +11,8 @@ which starts ARYA itself as a child process and
     recovers by then) and tries again, so a bad hour never leaves ARYA off for good; every restart is logged.
 
 "Quit ARYA" exits normally (code 0) and the watchdog quits with it. ARYA_SUPERVISE=0 turns it off.
+The watchdog also runs the memory guard (arya/desktop/memguard.py): a Stop button that appears when memory runs
+out and ARYA can no longer hear "stop".
 """
 from __future__ import annotations
 
@@ -70,7 +72,7 @@ def _child_command(args: list[str]) -> list[str]:
 
 
 def supervise(args: list[str], *, spawn=_spawn, check=healthy, sleep=time.sleep, clock=time.monotonic,
-              port: int | None = None, max_cooldowns: int | None = None) -> int:
+              port: int | None = None, max_cooldowns: int | None = None, on_start=None) -> int:
     """Run ARYA and keep it running. Returns the exit code to leave with."""
     port = port or int(os.getenv("ARYA_PORT", "8000"))
     restarts: deque[float] = deque()
@@ -79,6 +81,8 @@ def supervise(args: list[str], *, spawn=_spawn, check=healthy, sleep=time.sleep,
         started = clock()
         child = spawn(_child_command(args), cwd=str(ROOT))
         _log(f"started ARYA (pid {getattr(child, 'pid', '?')})")
+        if on_start is not None:
+            on_start(child)                      # the memory guard's "Restart ARYA" (arya/desktop/memguard.py)
         fails, reason, last_check = 0, "", started
         while True:
             code = child.poll()
