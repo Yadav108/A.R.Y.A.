@@ -588,6 +588,11 @@ async def _get_semantic_context(message: str, exclude: set[str]) -> str:
             learned = await asyncio.to_thread(learning.prompt_block, message)
         except Exception as exc:
             print(f"Learned memories skipped: {type(exc).__name__}: {exc}")
+        try:                                    # "MCP" = what you told ARYA it means (arya/memory/lessons.py)
+            from arya.memory import lessons
+            learned += await asyncio.to_thread(lessons.prompt_block, message)
+        except Exception as exc:
+            print(f"Lessons skipped: {type(exc).__name__}: {exc}")
     try:
         from arya.core.embedder import embed
         vec = await embed(message)
@@ -2499,16 +2504,41 @@ async def stream_with_tools(message: str):
 
     outer = _turn_depth["n"] == 0
     _turn_depth["n"] += 1
+    heard, lesson_id, started = message, None, time.monotonic()
+    said: list[str] = []
     try:
         if outer:
             _route_taken["name"] = None
+            # Your move grades ARYA's last turn; a fix becomes a lesson (arya/memory/lessons.py).
+            from arya.core import policy as _policy
+            from arya.memory import lessons
+            seen = lessons.Observation()
+            try:
+                seen = await asyncio.to_thread(lessons.observe, message, _policy.has_pending())
+            except Exception as exc:
+                print(f"Lessons skipped: {type(exc).__name__}: {exc}")
+            if seen.redo:
+                print(f"Lessons: correction {message!r} -> {seen.redo!r}")
+                message = seen.redo
             resolved = dialogue.resolve(message)
             if resolved and resolved.strip().lower() != message.strip().lower():
                 print(f"Dialogue: {message!r} -> {resolved!r}")
                 message = resolved
+            elif not _policy.has_pending():
+                try:                                     # it went wrong before: run what worked then
+                    applied = await asyncio.to_thread(lessons.rewrite, message)
+                except Exception as exc:
+                    print(f"Lessons skipped: {type(exc).__name__}: {exc}")
+                    applied = None
+                if applied:
+                    lesson_id, fixed = applied
+                    print(f"Lessons: lesson {lesson_id}: {message!r} -> {fixed!r}")
+                    message = fixed
             from arya.core import bandit                 # your reaction to the last answer -> a reward;
             bandit.start_turn(message)                   # then this answer's length / follow-up are chosen
-        said: list[str] = []
+            if seen.ack:
+                said.append(seen.ack)
+                yield seen.ack
         async for sentence in _turn_pipeline(message):
             said.append(sentence)
             yield sentence
@@ -2517,6 +2547,12 @@ async def stream_with_tools(message: str):
             dialogue.record(route or "model", message, " ".join(said))
             from arya.core import bandit
             bandit.end_turn(route)           # only "model" / "model + tools" answers are shaped and learned from
+            try:
+                from arya.memory import lessons
+                await asyncio.to_thread(lessons.record, heard, message, route, " ".join(said),
+                                        1000 * (time.monotonic() - started), lesson_id)
+            except Exception as exc:
+                print(f"Lessons: turn not recorded ({type(exc).__name__}: {exc})")
     finally:
         _turn_depth["n"] -= 1
 
@@ -2905,6 +2941,20 @@ async def _turn_pipeline(message: str):
         save_message("user", message)
         save_message("assistant", briefing)
         async for sentence in _clean_stream(_aiter_text(briefing)):
+            yield sentence
+        return
+
+    try:                                                # "what have you learned from your mistakes?", "forget lesson 2",
+        from arya.memory import lessons as _lessons     # "when I say NICOS I mean …" (arya/memory/lessons.py)
+        lesson_reply = await asyncio.to_thread(_lessons.handle, message)
+    except Exception as exc:
+        print(f"Lessons skipped: {type(exc).__name__}: {exc}")
+        lesson_reply = None
+    if lesson_reply:
+        _instant("lessons")
+        save_message("user", message)
+        save_message("assistant", lesson_reply)
+        async for sentence in _clean_stream(_aiter_text(lesson_reply)):
             yield sentence
         return
 
