@@ -68,6 +68,7 @@ class TalkActivity : Activity() {
         })
         ear = OfflineEar(this)
         player = Player(this) { ui.post { spokenAll() } }
+        fromAssist = intent?.getBooleanExtra(EXTRA_ASSIST, false) == true
         build()
         if (!prefs.paired) {
             show(State.IDLE, "Pair the app first: open ARYA and scan the QR code.")
@@ -78,6 +79,13 @@ class TalkActivity : Activity() {
         } else {
             listen(follow = false)
         }
+    }
+
+    override fun onNewIntent(intent: android.content.Intent?) {       // opened again while the sheet is up
+        super.onNewIntent(intent)
+        fromAssist = intent?.getBooleanExtra(EXTRA_ASSIST, false) == true
+        screenOff = false
+        refreshScreenChip()
     }
 
     override fun onRequestPermissionsResult(code: Int, perms: Array<out String>, results: IntArray) {
@@ -161,6 +169,16 @@ class TalkActivity : Activity() {
             return
         }
         PhoneBrain.manage(text)?.let { say(PhoneBrainEngine.manage(this, it)) { listenOffline(follow = true) }; return }
+        screen()?.let { s ->                                         // "read this" / "what does this say?" on the phone
+            if (ScreenContext.readAloud(text)) { say(ScreenContext.spoken(s)) { listenOffline(follow = true) }; return }
+            if (ScreenContext.about(text)) {
+                if (PhoneBrainEngine.status(this) == PhoneBrainEngine.Status.READY) { think(text, s); return }
+                say("To answer about the screen without the laptop I need the offline brain: on Wi-Fi, say " +
+                    "\"download the offline brain\". I can read it to you now, though: say \"read this\".") {
+                    listenOffline(follow = true) }
+                return
+            }
+        }
         PhoneBrain.cloudRequest(text)?.let { q ->                    // "ask the cloud: …" — asked for by name
             if (q.isEmpty()) { cloudQuestion = ""; say("What shall I ask the cloud?") { listenOffline(follow = true) }; return }
             show(State.THINKING, "Asking the cloud…")
@@ -225,12 +243,12 @@ class TalkActivity : Activity() {
     private val history = ArrayList<PhoneBrain.Turn>()              // this conversation, for follow-up questions
     @Volatile private var thinking = false
 
-    private fun think(question: String) {
+    private fun think(question: String, onScreen: ScreenContext.Screen? = null) {
         show(State.THINKING, "Thinking on the phone…")
         thinking = true
         var spoke = 0
         val city = OfflineServices.config(this).optString("city", "").ifEmpty { null }
-        PhoneBrainEngine.answer(this, question, history.toList(), city,
+        PhoneBrainEngine.answer(this, question, history.toList(), city, onScreen,
             onSentence = { s ->
                 ui.post {
                     if (!thinking) return@post                          // interrupted
@@ -268,21 +286,52 @@ class TalkActivity : Activity() {
     private fun build() {
         val d = resources.displayMetrics.density
         val pad = (20 * d).toInt()
-        Theme.edgeToEdge(window)
-        val root = LinearLayout(this).apply {
+        @Suppress("DEPRECATION")
+        window.navigationBarColor = Theme.BG                       // the sheet runs into the navigation bar
+        // A sheet over the app you were in (like Google's assistant): tap above it to close.
+        val root = android.widget.FrameLayout(this).apply {
+            isClickable = true
+            setOnClickListener { finish() }
+        }
+        val r = 28 * d
+        sheet = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(pad, pad, pad, pad)
-            background = Theme.backdrop()
-            fitsSystemWindows = true
+            setPadding(pad, (10 * d).toInt(), pad, pad)
+            isClickable = true                                     // taps on the sheet don't close it
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(Theme.BG)
+                cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
+                setStroke((1 * d).toInt(), android.graphics.Color.parseColor("#26FFFFFF"))
+            }
+            setOnApplyWindowInsetsListener { v, insets ->          // above the navigation bar
+                @Suppress("DEPRECATION")
+                v.setPadding(pad, (10 * d).toInt(), pad, pad + insets.systemWindowInsetBottom)
+                insets
+            }
         }
-        // Top bar: ARYA wordmark, and a close button.
+        // A grab handle, then the wordmark and a close button.
+        sheet.addView(View(this).apply {
+            background = android.graphics.drawable.GradientDrawable().apply {
+                cornerRadius = 3 * d; setColor(android.graphics.Color.parseColor("#40FFFFFF")) }
+        }, LinearLayout.LayoutParams((36 * d).toInt(), (5 * d).toInt()).apply { bottomMargin = (8 * d).toInt() })
         val top = android.widget.FrameLayout(this)
-        top.addView(Theme.wordmark(this), android.widget.FrameLayout.LayoutParams(
-            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+        top.addView(Theme.wordmark(this, 15f), android.widget.FrameLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT, Gravity.START or Gravity.CENTER_VERTICAL))
         top.addView(Theme.iconButton(this, "✕", "Close") { finish() }, android.widget.FrameLayout.LayoutParams(
-            (40 * d).toInt(), (40 * d).toInt(), Gravity.END or Gravity.CENTER_VERTICAL))
-        root.addView(top, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, (48 * d).toInt()))
+            (36 * d).toInt(), (36 * d).toInt(), Gravity.END or Gravity.CENTER_VERTICAL))
+        sheet.addView(top, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, (40 * d).toInt()))
+
+        // What ARYA may read: the app that was on screen (tap ✕ to keep it out of this conversation).
+        screenChip = TextView(this).apply {
+            textSize = 13f; setTextColor(Theme.TEXT); visibility = View.GONE
+            setPadding((12 * d).toInt(), (6 * d).toInt(), (12 * d).toInt(), (6 * d).toInt())
+            background = Theme.glass(16 * d)
+            contentDescription = "Screen ARYA can read; tap to forget it"
+            setOnClickListener { screenOff = true; refreshScreenChip() }
+        }
+        sheet.addView(screenChip, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT).apply { gravity = Gravity.START; topMargin = (6 * d).toInt() })
 
         // The conversation: what you said (right), ARYA's answer (left), as bubbles.
         heard = Theme.bubble(this, mine = true)
@@ -299,13 +348,18 @@ class TalkActivity : Activity() {
                 }
             })
         }
-        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, pad, 0, pad) }
+        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, (10 * d).toInt(), 0, (6 * d).toInt()) }
         list.addView(heard, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT).apply { gravity = Gravity.END; bottomMargin = (12 * d).toInt() })
+            LinearLayout.LayoutParams.WRAP_CONTENT).apply { gravity = Gravity.END; bottomMargin = (10 * d).toInt() })
         list.addView(reply, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT,
             LinearLayout.LayoutParams.WRAP_CONTENT).apply { gravity = Gravity.START })
-        scroll = ScrollView(this).apply { isVerticalScrollBarEnabled = false; addView(list) }
-        root.addView(scroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+        val maxScroll = (resources.displayMetrics.heightPixels * 0.42f).toInt()   // the sheet grows with the answer
+        scroll = object : ScrollView(this) {
+            override fun onMeasure(w: Int, h: Int) =
+                super.onMeasure(w, View.MeasureSpec.makeMeasureSpec(maxScroll, View.MeasureSpec.AT_MOST))
+        }.apply { isVerticalScrollBarEnabled = false; addView(list) }
+        sheet.addView(scroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT))
 
         // The orb: tap to interrupt, to send now, or to talk again.
         orb = OrbView(this).apply {
@@ -314,17 +368,38 @@ class TalkActivity : Activity() {
             contentDescription = "Talk"
             setOnClickListener { tapped() }
         }
-        root.addView(orb, LinearLayout.LayoutParams((230 * d).toInt(), (230 * d).toInt()))
+        sheet.addView(orb, LinearLayout.LayoutParams((132 * d).toInt(), (132 * d).toInt()))
         stateLabel = TextView(this).apply {
-            gravity = Gravity.CENTER; textSize = 13f; letterSpacing = 0.25f
+            gravity = Gravity.CENTER; textSize = 12f; letterSpacing = 0.25f
             setTextColor(Theme.ACCENT); typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
         }
-        root.addView(stateLabel)
+        sheet.addView(stateLabel)
         hint = TextView(this).apply {
-            gravity = Gravity.CENTER; textSize = 15f; setTextColor(Theme.MUTED); setPadding(0, (6 * d).toInt(), 0, pad)
+            gravity = Gravity.CENTER; textSize = 14f; setTextColor(Theme.MUTED); setPadding(0, (4 * d).toInt(), 0, 0)
         }
-        root.addView(hint)
+        sheet.addView(hint)
+        root.addView(sheet, android.widget.FrameLayout.LayoutParams(android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
+            android.widget.FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
         setContentView(root)
+        sheet.translationY = resources.displayMetrics.heightPixels.toFloat()       // slide up from the bottom
+        sheet.post { sheet.animate().translationY(0f).setDuration(220)
+            .setInterpolator(android.view.animation.DecelerateInterpolator()).start() }
+        ScreenContext.listener = { ui.post { refreshScreenChip() } }
+        refreshScreenChip()
+    }
+
+    private lateinit var sheet: LinearLayout
+    private lateinit var screenChip: TextView
+    @Volatile private var fromAssist = false                        // opened with the assistant gesture over an app
+    @Volatile private var screenOff = false                         // "Screen: …" chip dismissed
+
+    /** The screen ARYA may read in this conversation: only when opened over that app, and not dismissed. */
+    private fun screen(): ScreenContext.Screen? = if (fromAssist && !screenOff) ScreenContext.fresh() else null
+
+    private fun refreshScreenChip() {
+        val s = screen()
+        screenChip.visibility = if (s == null) View.GONE else View.VISIBLE
+        if (s != null) screenChip.text = "\uD83D\uDCC4  Screen: ${s.app}   ✕"
     }
 
     private var scroll: ScrollView? = null
@@ -393,7 +468,7 @@ class TalkActivity : Activity() {
         var lastFailure: Exception? = null
         for (base in prefs.urls.asSequence().filter { Finder.trusted(it, prefs.key) }) {
             try {
-                Api.voice(base, prefs.key, wav) { e -> event(e) }
+                Api.voice(base, prefs.key, wav, screen()?.app) { e -> event(e, base) }
                 lastFailure = null
                 break
             } catch (e: Api.Unpaired) {
@@ -414,8 +489,14 @@ class TalkActivity : Activity() {
         } else if (!player.busy) ui.post { spokenAll() }
     }
 
-    private fun event(e: org.json.JSONObject) {
+    private fun event(e: org.json.JSONObject, base: String = "") {
         when (e.optString("type")) {
+            "screen" -> {                                          // the question is about the screen: send its text
+                val s = screen()
+                thread(name = "arya-screen") {
+                    try { Api.screen(base, prefs.key, s?.text.orEmpty(), s?.app.orEmpty()) } catch (x: Exception) { }
+                }
+            }
             "heard" -> ui.post { heard.text = "You: " + e.optString("text") }
             "say" -> {
                 val text = e.optString("text")
@@ -485,6 +566,7 @@ class TalkActivity : Activity() {
     }
 
     override fun onDestroy() {
+        ScreenContext.listener = null
         stopThinking()
         thread(name = "arya-brain-close") { PhoneBrainEngine.close() }    // give the 1.6 GB back to the phone
         tts?.shutdown()
@@ -492,6 +574,7 @@ class TalkActivity : Activity() {
     }
 
     companion object {
+        const val EXTRA_ASSIST = "com.arya.phone.ASSIST"           // opened by the assistant gesture (Launchers.kt)
         private const val MIC = 11
         private const val PEOPLE = 12
     }

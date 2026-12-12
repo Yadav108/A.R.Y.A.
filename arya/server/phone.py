@@ -691,15 +691,68 @@ async def voice(request: Request):
     if len(audio) < VOICE_RATE // 4:
         return JSONResponse({"error": "too short"}, status_code=400)
     log_event("phone_voice", seconds=round(len(audio) / VOICE_RATE, 1))     # never the audio or the words
+    # Opened with the assistant gesture over another app: the phone names that app (its screen stays on the phone
+    # until the question turns out to be about it — then the turn asks for it, see /api/screen).
+    screen_app = re.sub(r"[\x00-\x1f]", "", request.headers.get("x-arya-screen", ""))[:60].strip()
 
     async def lines():
         try:
-            async for event in _voice(audio):
+            turn = _voice(audio, screen_app=screen_app) if screen_app else _voice(audio)
+            async for event in turn:
                 yield json.dumps(event, ensure_ascii=False) + "\n"
         except Exception as exc:
             print(f"Phone voice: failed ({type(exc).__name__}: {exc})")
             yield json.dumps({"type": "done", "error": "Something went wrong on the laptop."}) + "\n"
     return StreamingResponse(lines(), media_type="application/x-ndjson")
+
+
+# ── The phone's screen, only when a question is about it (arya/tools/screen.py) ─────────────────────────────────
+
+SCREEN_WAIT_S = 6.0
+_screen_wait: dict = {"future": None}
+
+
+def expect_screen():
+    """The voice turn heard a question about the phone's screen: wait for the phone to send it."""
+    fut = asyncio.get_running_loop().create_future()
+    _screen_wait["future"] = fut
+    return fut
+
+
+async def wait_for_screen(fut, timeout: float = SCREEN_WAIT_S) -> bool:
+    try:
+        await asyncio.wait_for(asyncio.shield(fut), timeout)
+        return True
+    except asyncio.TimeoutError:
+        return False
+    finally:
+        if _screen_wait["future"] is fut:
+            _screen_wait["future"] = None
+
+
+@app.post("/api/screen")
+async def phone_screen(request: Request):
+    """The phone's screen text, sent only when the laptop asked for it during a voice turn (409 otherwise)."""
+    from arya.core.audit import log_event
+
+    if not _paired(request):
+        return JSONResponse({"error": "unpaired"}, status_code=401)
+    fut = _screen_wait["future"]
+    if fut is None or fut.done():
+        return JSONResponse({"error": "not asked"}, status_code=409)
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "JSON expected"}, status_code=400)
+    from arya.tools import screen
+    text = str(body.get("text") or "")[:screen.MAX_PHONE_CHARS]
+    if text or body.get("app"):
+        screen.add_phone_screen(text, str(body.get("app") or ""))
+    else:                                                           # you'd dismissed the screen on the phone
+        screen.forget_phone_screen()
+    log_event("phone_screen", chars=len(text))                      # never the text itself
+    fut.set_result(True)
+    return JSONResponse({"ok": True})
 
 
 # ── The offline brain's model file, handed to the phone over Wi-Fi (android/…/PhoneBrainEngine.kt) ─────────────

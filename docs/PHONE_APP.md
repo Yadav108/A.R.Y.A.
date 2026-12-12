@@ -33,6 +33,19 @@ with **Snooze 10 min** and **Done** buttons.
   long-pressing the power button (or your earbuds' assistant gesture) opens ARYA listening, after unlocking.
 * Speak; it sends when you pause. ARYA's answer plays in its own voice as it's written (first words in about two
   seconds); then it listens for a follow-up. Tap the circle to interrupt ARYA, or to send before the pause.
+* ARYA opens as a panel over the app you're in (like Google's assistant), not as a new screen. Tap above the
+  panel, or ✕, to close it.
+* **"What does this say?"** Opened with the assistant gesture (hold the power button, or long-press Home with
+  3-button navigation), ARYA can answer about the app underneath: "what does this say?", "summarise this", "who
+  sent this?", "translate it", "read this to me". Turn on **Use text from screen** in Settings → Apps → Default
+  apps → Digital assistant app. A **Screen: WhatsApp ✕** chip shows which screen ARYA may read; tap it to keep
+  that screen out of the conversation.
+  * Only the screen's *text* is used, never a screenshot, and password fields are skipped. Apps that hide their
+    screen from assistants (banking) share nothing.
+  * The laptop is told only the app's name. It asks the phone for the text only when what you said is about the
+    screen; for anything else the text never leaves the phone. It is forgotten after 5 minutes.
+  * Without the laptop: "read this to me" reads it out on the phone, and the offline brain (if downloaded)
+    answers the rest on the phone.
 * Your voice goes over Tailscale to your laptop only: the laptop's Whisper hears it and Piper speaks the answer.
   Nothing goes to Google. The phone's limits still apply (no files, clipboard or commands).
 
