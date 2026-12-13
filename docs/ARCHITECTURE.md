@@ -49,15 +49,19 @@ websocket.py:1396) and join the same pipeline. The phone (arya/server/phone.py) 
     `GROQ_MODEL` (default `openai/gpt-oss-120b`), with a circuit breaker that falls back to Ollama.
 - **Not Gemini.** Ultron's declarations (`"type": "OBJECT"`, Gemini casing) must be converted to
   `{"type": "function", "function": {"name", "description", "parameters"}}` with lowercase JSON-schema types.
-- **Declaration today:** one hard-coded list, `TOOLS` in `llm.py:938`, with 32 tools (get_weather, open_app,
-  open_url, file_search, run_command, get_system_info, get_battery, set_timer, pomodoro, get/set_clipboard,
-  calculate, search_wikipedia, explain_concept, formula_lookup, flashcard_quiz, save_note, get_notes,
-  search_notes, get_daily_briefing, media_control, set_reminder, list_timers, cancel_timer, plot_function,
-  plot_system, draw_diagram, list_folder, read_text_file, move_file, delete_file, close_app).
-- **Dispatch today:** `_dispatch_tool` (`llm.py:1560`), one `if/elif` branch per tool that validates
-  arguments and lazily imports the implementation from `arya/tools/*.py`. `_execute_tool` (`llm.py:1840`)
-  wraps it: phone block-list, "file the user never named" guard, the policy gate (section 6, Phase 2),
-  audit log, and exceptions turned into a string for the model.
+- **Declaration (Phase 1):** one file per tool in `arya/tools/registry/` with a module-level `TOOL` dict
+  (name, description, JSON-schema parameters, handler, danger), found at first use by
+  `arya/core/tool_registry.discover_tools`. `llm.tool_declarations()` returns them in OpenAI format.
+  `registry.ORDER` keeps the 32 original tools in their old order (the order is part of the prompt). New tools
+  follow, by file name. Format: `arya/tools/registry/_template.py`. The handlers import the implementations
+  from `arya/tools/*.py` lazily.
+- **Dispatch:** `llm._dispatch_tool` → `registry.get().call(name, args, context)`. Context (`request`, `remote`,
+  `emit_artifact`, `set_spoken`) reaches a handler only if its signature names it. `_execute_tool` wraps it:
+  phone block-list, "file the user never named" guard, the policy gate (`arya/core/policy.py`), audit log,
+  and exceptions turned into a string for the model. `registry.run()` is the version that never raises.
+- **Danger tiers:** each `TOOL` has `"danger"`: safe, reversible (set_clipboard, save_note, media_control,
+  cancel_timer, move_file, delete_file) or irreversible (close_app). In Phase 1 these are labels only.
+  `policy.py`'s own sets still decide what needs a "yes".
 - Some tool selection happens without the model: `_keyword_needs_tool` and the routing eval
   (`arya/eval/routes.yaml`, `python -m arya.eval --routes`) decide whether a turn gets tools at all, because the
   3B model calls tools when it shouldn't if it always sees them.
