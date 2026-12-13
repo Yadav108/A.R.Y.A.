@@ -1,0 +1,146 @@
+# ARYA architecture
+
+Written for the Ultron port (`feature/ultron-port`, Phase 0). This describes `main` at ff0c75c (#104) and, where
+noted, the room-camera code from PR #100 (`feature/vision`, open). Line numbers are for `main`.
+
+## 1. From startup to the first voice command
+
+**Entry points**
+
+- `arya_desktop.py`: what `ARYA.lnk` starts. A supervisor process (`arya/desktop/supervisor.py`) restarts a
+  `--child` that runs the tray icon plus the pywebview window (`arya/desktop/app.py`), and the memory guard
+  (`arya/desktop/memguard.py`) runs in the watchdog.
+- `main.py`: the console route. It runs uvicorn on `arya.server.websocket:app` (loopback only unless `ARYA_HOST`
+  is set). The desktop child serves the same app.
+
+**Startup** (`arya/server/websocket.py`, `@app.on_event("startup")`, line 144): it loads Whisper, the embedder,
+Piper (with pre-synthesised instant phrases), the knowledge index and the background jobs (proactive, upkeep,
+learning, prompt-cache trim). Then it wires the wake engine: `wake_engine.set_callback(on_wake, loop)` and
+`wake_engine.start()` (lines 191–205).
+
+**One voice command**
+
+```
+mic (sounddevice InputStream callback, 80 ms float32 @16 kHz)
+  → queue.put_nowait  (arya/core/hotword.py, HotwordEngine._run)
+  → "hotword" thread: openWakeWord melspec+embedding ONNX → trained MLP head hey_arya.npz (+ hey_nj) → score
+  → verify thread: Whisper transcribes the ~1.8 s trigger window, it must contain "ARYA"/"NJ"
+  → command capture until 0.72 s of silence → Whisper medium (arya/core/stt.py, GPU with CPU fallback)
+  → asyncio.run_coroutine_threadsafe(on_wake(text)) onto the server's event loop
+  → websocket.on_wake → addressee check (_meant_for_arya, arya/core/addressee.py) → _dispatch → _run_turn
+  → llm.stream_with_tools (llm.py:2499) → _turn_pipeline (llm.py:2560)
+        1. pending yes/no (policy.take_pending / parse_yes_no)
+        2. 13 rule-based "skills", each matches(message) → handle(message): language, modes, quiet, health,
+           intercom, remote, activity, clock, webcam, capture, eda, bench, vision (PR #100)
+        3. instant regex routes (media, status, timers …)
+        4. otherwise the LLM with tools: _tool_pipeline (llm.py:2060) → _execute_tool → _dispatch_tool
+  → sentences streamed → websocket._speak_stream (line 950) → tts.speak_sentence (Piper, or edge-tts)
+  → WAV bytes to every connected window (desktop app, browser, phone page), which plays them.
+```
+
+Push-to-talk and typed text come in over the same WebSocket (binary audio → `stt.transcribe` → `_dispatch`,
+websocket.py:1396) and join the same pipeline. The phone (arya/server/phone.py) does the same over HTTP.
+
+## 2. LLM provider, SDK and tools
+
+- Two backends behind one interface, both with **OpenAI-style** messages and tool schemas:
+  - `ARYA_MODE=offline` (default): Ollama `qwen2.5:3b` over plain `httpx` (`arya/core/llm_local.py`).
+  - `ARYA_MODE=cloud`, or per-turn "ask the cloud": Groq through the `groq` SDK (`AsyncGroq`), model
+    `GROQ_MODEL` (default `openai/gpt-oss-120b`), with a circuit breaker that falls back to Ollama.
+- **Not Gemini.** Ultron's declarations (`"type": "OBJECT"`, Gemini casing) must be converted to
+  `{"type": "function", "function": {"name", "description", "parameters"}}` with lowercase JSON-schema types.
+- **Declaration today:** one hard-coded list, `TOOLS` in `llm.py:938`, with 32 tools (get_weather, open_app,
+  open_url, file_search, run_command, get_system_info, get_battery, set_timer, pomodoro, get/set_clipboard,
+  calculate, search_wikipedia, explain_concept, formula_lookup, flashcard_quiz, save_note, get_notes,
+  search_notes, get_daily_briefing, media_control, set_reminder, list_timers, cancel_timer, plot_function,
+  plot_system, draw_diagram, list_folder, read_text_file, move_file, delete_file, close_app).
+- **Dispatch today:** `_dispatch_tool` (`llm.py:1560`), one `if/elif` branch per tool that validates
+  arguments and lazily imports the implementation from `arya/tools/*.py`. `_execute_tool` (`llm.py:1840`)
+  wraps it: phone block-list, "file the user never named" guard, the policy gate (section 6, Phase 2),
+  audit log, and exceptions turned into a string for the model.
+- Some tool selection happens without the model: `_keyword_needs_tool` and the routing eval
+  (`arya/eval/routes.yaml`, `python -m arya.eval --routes`) decide whether a turn gets tools at all, because the
+  3B model calls tools when it shouldn't if it always sees them.
+- **Images:** the local model has none (4 GB GPU). Groq's vision model is used for screen/webcam/room-camera
+  pictures, and only after a spoken "yes" for that one picture (`arya/tools/screen.read_with_cloud`).
+
+## 3. Audio capture and threading
+
+- `arya/core/hotword.py` (used when `hey_arya.npz` exists; `arya/core/wakeword.py` is the older Whisper-based
+  fallback, `WAKE_ENGINE=whisper`).
+- sounddevice **callback** → `queue.put_nowait` into a `queue.Queue(maxsize=256)` (16 kHz mono, 1280-sample
+  / 80 ms blocks, already openWakeWord's native size, no resampling) → a **thread** ("hotword") runs detection,
+  barge-in "stop" and echo checks. Whisper runs in short-lived threads behind a semaphore (`_STT_GATE`).
+- The server is **asyncio** (FastAPI/uvicorn); audio threads hand results over with
+  `run_coroutine_threadsafe`. Echo cancellation uses livekit's WebRTC AEC3 with the playback signal as the
+  reference (`arya/core/echo.py`).
+- States: idle (wake word only) → conversation (follow-ups without the wake word for `CONVERSATION_MINUTES`,
+  default 8; "that's all"/"bye" end it sooner) → muted.
+
+## 4. Memory and storage
+
+All local SQLite, path `ARYA_DB_PATH` (default `arya/memory/arya.db`):
+
+- `arya/memory/database.py`: `messages` (chat history), `memory_vectors` (all-MiniLM-L6-v2, 384 × float32
+  BLOB, cosine via normalised dot product, top results above 0.40 injected), `message_source` (how each line
+  arrived, for trust).
+- `arya/memory/learning.py`: learned facts (`memories`, `episodes`) proposed by the model after a
+  conversation and checked against evidence; `recall(message)` injects them into the prompt.
+- `arya/memory/lessons.py`: turn journal and lessons from ARYA's own mistakes (PR #101).
+- `arya/memory/profile.py`: the user profile block in the system prompt.
+- Other stores: `bandits.db` (answer-length bandits), notes/tasks/alarms, the knowledge library index,
+  audit log (`arya/core/audit.py`). Logs and private data live in `%LOCALAPPDATA%\ARYA`.
+- The embedder (`arya/core/embedder.py`, MiniLM on CPU) is **already loaded at startup**, so a new memory
+  graph can use real sentence embeddings at no extra download or RAM.
+
+## 5. Camera code
+
+- `main` has the **laptop webcam** only (`arya/tools/webcam.py`, PyAV, "take a photo" / "what do you see").
+- **The Tapo C201 is already built in PR #100 (`feature/vision`, open, about 6,600 lines, not merged).** ARYA
+  runs from that branch today. Under `arya/vision/`:
+  - `camera.py`: RTSP via **PyAV** (TCP, socket timeout), stream2 for analysis and stream1 for one-off stills,
+    background thread keeping only the newest frame, exponential reconnect backoff (1 s → 60 s),
+    CameraOffline/CameraOnline events.
+  - `ptz.py`: pytapo **3.4.43** (`moveMotor` relative degrees, presets, lens privacy) with ONVIF as a fallback,
+    wrapped in `SafePTZ` (one move in flight, rate limit, soft limits, integrated position).
+  - `describe.py` ("what do you see": cloud after a yes, local Ollama vision model, or off), `presence.py`,
+    `tracking.py` (PID follow), gestures, `skills.py` (voice commands), `config.py` (`.env` + `vision.json`).
+  - Scripts: `tools/vision_calibrate_ptz.py`, `vision_demo.py`, `vision_enroll_face.py`, `vision_models.py`.
+  - Secrets: `TAPO_HOST`, `TAPO_USER`, `TAPO_PASSWORD` (camera account), `TAPO_CLOUD_PASSWORD` in `.env`.
+
+## 6. What the Ultron port changes, phase by phase
+
+Ultron reference: `../ultron-ref` (depth-1 clone, read only).
+
+| Phase | Ultron piece | What ARYA already has | Places that change |
+|---|---|---|---|
+| 1 Tool registry | `core/action_loader.py` | 32 tools in `llm.TOOLS` plus an if/elif dispatcher; 13 rule-based skills in a separate cascade | new `arya/core/tool_registry.py`; new `arya/tools/registry/` folder (the name `arya/tools/` is taken by the implementation modules) with one file per tool; `llm.py` `TOOLS` / `_dispatch_tool` / `_execute_tool` (the only users of `TOOLS`); `policy.py` tool sets move into each `TOOL["danger"]` |
+| 2 Confirm + undo | `core/confirm.py`, `core/undo.py` | `arya/core/policy.py` already has a code-enforced gate: `ALWAYS_CONFIRM` (delete/move/close), taint-based confirmation after untrusted text, one pending action, 60 s TTL, spoken yes/no parsed by regex (`parse_yes_no`), never by the model. There is no undo stack. `delete_file` already recycles (Win32 `SHFileOperation`) | `policy.py` (danger tiers, 30 s TTL, "replaced the earlier request"), new `arya/core/undo.py`, confirm buttons in `arya/static/app.html` / `phone.html` and a websocket message, `undo_last` tool, `files.py` / `media.py` undo hooks, run confirmed actions on a worker |
+| 3 Wake word | `core/wake_word.py` (pretrained `hey_jarvis`) | **Done, more fully:** a custom-trained "Hey ARYA" + "Hey NJ" openWakeWord head, Whisper verification, conversation window, barge-in, push-to-talk | Little or nothing; at most a config switch to use a stock openWakeWord model, and a sleep timeout if 8 min is too long |
+| 4 Memory graph | `memory/cerebro_graph.py` | Vector memory + learned facts, no entity graph | new `arya/memory/graph.py` (tables in its own db or `arya.db`), tools `remember_fact` / `recall_memory` / `forget` (irreversible), prompt injection in `llm._system_prompt` next to `learning.recall` |
+| 5 Tapo C201 | none | **Done in PR #100** (stream, PTZ, presets, privacy, describe, offline handling) as rule-based voice skills | after #100 merges: thin registry tools `camera_look` / `camera_move` / `camera_preset` / `camera_privacy` over `arya/vision`, undo for move/privacy, a `scripts/camera_check.py` (or reuse `tools/vision_demo.py`) |
+| 6 Self-written tools | `actions/self_evolution.py` | none | only if approved |
+
+### Things to decide before Phase 1
+
+1. **Base branch.** `feature/ultron-port` starts from `main`. Phase 5 needs PR #100: merge #100 first, or stack
+   this branch on `feature/vision`.
+2. **Phase 3 and 5 overlap.** Recommendation: skip Phase 3 (ARYA's wake word already does more than Ultron's)
+   and shrink Phase 5 to registry wrappers over `arya/vision`.
+3. **Phase 4 vectors.** The prompt's default is the hashing vectorizer because it needs no download, but ARYA
+   already loads all-MiniLM-L6-v2. Recommendation: MiniLM (384 float32), which is better recall at no extra cost.
+4. **Phase 1 scope.** Moving the 32 LLM tools is in scope. The 13 rule-based skills are a different interface
+   (`matches`/`handle`, no LLM) and I would leave them as they are unless you want them in too.
+5. **Confirmation TTL.** The prompt says 30 s, `policy.py` uses 60 s (a spoken answer after a long reply can
+   take longer than 30 s). 30 s for irreversible tools only?
+
+### Conventions to follow
+
+- Configuration: environment variables from `.env` (`python-dotenv`), documented in `.env.example`
+  (`.env` is git-ignored); `vision.json` for tunables.
+- Logging: most of ARYA uses `print`, redirected to `%LOCALAPPDATA%\ARYA\logs\arya.log` by the desktop app;
+  `arya/vision` and `arya/server/security.py` use `logging`. New modules use `logging.getLogger("arya.<name>")`.
+- `requirements.txt` mostly has no version bounds; new entries get them.
+- Tests: `pytest` (`pytest.ini`, about 1,800 tests) plus `python -m arya.eval` (golden, 87 questions;
+  `--routes`, `--dialogues`, `--lessons`). The full run needs ARYA stopped (RAM).
+- Windows is the main target (pywin32, winrt OCR, Win32 recycle bin). Linux paths need platform checks.
