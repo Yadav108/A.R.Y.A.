@@ -1,5 +1,14 @@
+from arya.core.undo import push_undo
+
+# What reverses what. next/previous/stop have no reverse that's worth pretending about.
+_INVERSE = {"pause": "play", "play": "pause", "play_music": "pause", "volume_up": "volume_down",
+            "volume_down": "volume_up", "mute": "mute"}
+_LABEL = {"pause": "pause the music", "play": "start the music", "play_music": "start the music",
+          "volume_up": "turn the volume up", "volume_down": "turn the volume down", "mute": "mute"}
+
+
 async def media_control(args: dict) -> str:
-    from arya.tools.media import media_control as control
+    from arya.tools import media
 
     # Each volume key press is 2 %, so percent -> presses ("by 15%" = 8 presses ≈ 16 %).
     if args.get("percent") is not None:
@@ -8,7 +17,19 @@ async def media_control(args: dict) -> str:
         steps = int(args["steps"])
     else:
         steps = 5
-    return await control(action=str(args.get("action", "")), steps=steps)
+    action = str(args.get("action", ""))
+    result = await media.media_control(action=action, steps=steps)
+
+    key = action.strip().lower().replace(" ", "_").replace("-", "_")
+    key = media._ALIASES.get(key, key)
+    changed = not result.startswith(("It's already", "Unknown media action"))
+    if key in _INVERSE and changed:
+        inverse = _INVERSE[key]
+
+        async def reverse() -> str:
+            return await media.media_control(action=inverse, steps=steps)
+        push_undo(_LABEL[key], reverse)
+    return result
 
 
 TOOL = {
@@ -38,5 +59,5 @@ TOOL = {
         "required": ["action"],
     },
     "handler": media_control,
-    "danger": "reversible",
+    "danger": "reversible",    # pause/play, volume and mute can be undone; next/previous can't
 }

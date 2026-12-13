@@ -984,7 +984,12 @@ async def _execute_tool(tool_name: str, args: dict, confirmed: bool = False) -> 
 
     cloud = ARYA_MODE == "cloud" or _cloud_turn.get()
     if not confirmed and policy.needs_confirmation(tool_name, args, cloud):
-        question = policy.request_confirmation(tool_name, args, cloud)
+        parked = dict(args)
+
+        async def run_after_yes() -> str:        # only arya/core/confirm.py calls this, after the user's yes
+            return await _execute_tool(tool_name, parked, confirmed=True)
+
+        question = policy.request_confirmation(tool_name, args, cloud, run=run_after_yes)
         log_event("confirmation_requested", tool=tool_name, tainted_by=policy._state.tainted_by or None)
         raise policy.ConfirmationRequired(question)
 
@@ -1367,6 +1372,21 @@ _STATUS = [
     (re.compile(r"\b(?:cpu|processor usage|ram usage|memory usage|system (?:status|info|usage)|how busy)\b",
                 re.IGNORECASE), "get_system_info"),
 ]
+
+
+# "Undo that" / "undo" / "take that back" on its own: the undo stack directly (arya/core/undo.py), no model.
+# Longer sentences ("undo the tidy", "how do I undo a git commit") go elsewhere.
+_UNDO_ASK = re.compile(
+    r"^\W*(?:(?:hey|ok|okay)\s+)?(?:arya\W+)?(?:please\s+)?(?:can you\s+)?"
+    r"(?:undo|reverse|take back|put back)(?:\s+(?:that|it|this|the last (?:thing|action|one|change)|"
+    r"what you (?:just )?did))?|^\W*(?:please\s+)?(?:take|put)\s+(?:that|it)\s+back",
+    re.IGNORECASE)
+
+
+def quick_undo_command(message: str) -> bool:
+    text = re.sub(r"\W*(?:please|thanks|thank you)?\W*$", "", message.strip(), flags=re.IGNORECASE)
+    match = _UNDO_ASK.match(text)
+    return bool(match) and not text[match.end():].strip(" ,.!?")
 
 
 def quick_status_command(message: str) -> str | None:
@@ -1995,7 +2015,9 @@ async def _turn_pipeline(message: str):
         if answer is True:
             log_event("confirmation_approved", tool=pending.tool)
             print(f"Confirmed: {pending.tool} {pending.args}")
-            result = await _execute_tool(pending.tool, pending.args, confirmed=True)
+            from arya.core import confirm
+            result = (await confirm.run(pending) if pending.run is not None
+                      else await _execute_tool(pending.tool, pending.args, confirmed=True))
             save_message("user", message)
             reply = await _report_confirmed(pending, result)
             save_message("assistant", reply)
@@ -2496,6 +2518,15 @@ async def _turn_pipeline(message: str):
         save_message("user", message)
         save_message("assistant", listing)
         yield listing
+        return
+
+    if quick_undo_command(message):
+        print("Instant command: undo_last")
+        _route_taken["name"] = "undo"
+        result = await _execute_tool("undo_last", {})
+        save_message("user", message)
+        save_message("assistant", result)
+        yield result
         return
 
     status_tool = quick_status_command(message)

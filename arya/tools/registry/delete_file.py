@@ -1,3 +1,6 @@
+from arya.core.undo import push_undo
+
+
 async def delete_file(args: dict) -> str:
     from arya.tools import files
 
@@ -5,7 +8,11 @@ async def delete_file(args: dict) -> str:
         path = str(args["path"])
     except KeyError as exc:
         raise RuntimeError(f"Missing argument {exc} for delete_file.") from exc
-    return await files.delete_file(path=path)
+
+    def recycled(file) -> None:
+        push_undo(f"delete {file.name}", lambda: files.restore_from_recycle_bin(file))
+
+    return await files.delete_file(path=path, on_deleted=recycled)
 
 
 TOOL = {
@@ -21,5 +28,5 @@ TOOL = {
         "required": ["path"],
     },
     "handler": delete_file,
-    "danger": "reversible",    # goes to the Recycle Bin; policy.py still asks first (ALWAYS_CONFIRM)
+    "danger": "reversible",    # Recycle Bin + "undo that"; policy.py still asks first (ALWAYS_CONFIRM)
 }

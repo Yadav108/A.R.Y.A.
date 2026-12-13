@@ -1,12 +1,19 @@
+from arya.core.undo import push_undo
 from arya.tools.registry._args import text
 
 
 async def save_note(args: dict) -> str:
     content = text(args, "content", "note")
     tag = str(args.get("tag", "general"))
-    from arya.tools.notes import save_note as save
+    from arya.tools import notes
 
-    return await save(content=content, tag=tag)
+    def saved(note_id: int) -> None:
+        async def remove() -> str:
+            await notes.delete_note(note_id)
+            return "The note is gone."
+        push_undo(f"save the note \"{content[:40]}\"", remove)
+
+    return await notes.save_note(content=content, tag=tag, on_saved=saved)
 
 
 TOOL = {

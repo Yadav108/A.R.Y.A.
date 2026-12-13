@@ -87,7 +87,8 @@ async def read_text_file(path: str) -> str:
     return f"Contents of {file.name}{cut}:\n{text[:_MAX_READ_CHARS]}"
 
 
-async def move_file(source: str, destination: str) -> str:
+async def move_file(source: str, destination: str, on_moved=None) -> str:
+    """on_moved(src, dest) is called after a successful move (the undo stack uses it)."""
     src = check_path(source)
     if not src.exists():
         return f"I can't find {describe_path(src)}."
@@ -105,6 +106,8 @@ async def move_file(source: str, destination: str) -> str:
     if not dest.parent.is_dir():
         return f"The folder {dest.parent.name} doesn't exist."
     await asyncio.to_thread(shutil.move, str(src), str(dest))
+    if on_moved is not None:
+        on_moved(src, dest)
     verb = "Renamed" if dest.parent == src.parent else "Moved"
     return f"{verb} {src.name} to {describe_path(dest)}."
 
@@ -118,14 +121,81 @@ def _recycle(path: Path) -> None:
         raise RuntimeError(f"Windows refused to recycle it (code {result}).")
 
 
-async def delete_file(path: str) -> str:
+async def delete_file(path: str, on_deleted=None) -> str:
+    """on_deleted(file) is called after the file went to the Recycle Bin (the undo stack uses it)."""
     file = check_path(path)
     if not file.exists():
         return f"I can't find {describe_path(file)}."
     if file.is_dir():
         return "I only delete single files, not folders — do that one yourself in Explorer."
     await asyncio.to_thread(_recycle, file)
+    if on_deleted is not None:
+        on_deleted(file)
     return f"Moved {file.name} to the Recycle Bin. You can restore it from there."
+
+
+def _recycle_bin_record(info: Path) -> tuple[str, int] | None:
+    """(original path, deletion FILETIME) from a Recycle Bin $I file, or None if it can't be read.
+    Version 1 (Vista–8.1): fixed 260-character path at offset 24. Version 2 (10, 11): length at 24, path at 28."""
+    import struct
+
+    try:
+        data = info.read_bytes()
+        version, _size, deleted = struct.unpack_from("<qqq", data, 0)
+        if version == 1:
+            raw = data[24:24 + 520]
+        elif version == 2:
+            (chars,) = struct.unpack_from("<i", data, 24)
+            raw = data[28:28 + chars * 2]
+        else:
+            return None
+        return raw.decode("utf-16-le").split("\x00", 1)[0], deleted
+    except (OSError, struct.error, UnicodeDecodeError):
+        return None
+
+
+def restore_from_recycle_bin(original: Path, bin_root: Path | None = None) -> str:
+    """Put the most recently recycled file that came from `original` back where it was (Windows only).
+
+    Reads the Recycle Bin's own records ($Recycle.Bin\\<your SID>\\$I…: original path + deletion time) and moves
+    the matching $R… file back, so it doesn't depend on Explorer's menu names in your language. `bin_root` is
+    for tests; normally it's the $Recycle.Bin folder of the file's drive."""
+    import sys
+
+    if bin_root is None and sys.platform != "win32":
+        raise RuntimeError("Restoring from the Recycle Bin only works on Windows.")
+    original = Path(original)
+    if original.exists():
+        raise RuntimeError(f"there's already a file at {describe_path(original)}, so I left it alone")
+    bin_root = bin_root or Path(original.anchor) / "$Recycle.Bin"
+    best: tuple[int, Path, Path] | None = None
+    try:
+        folders = [p for p in bin_root.iterdir() if p.is_dir()]
+    except OSError as exc:
+        raise RuntimeError(f"I can't open the Recycle Bin ({exc})") from exc
+    for folder in folders:
+        try:
+            infos = list(folder.glob("$I*"))       # other users' folders aren't readable: skipped
+        except OSError:
+            continue
+        for info in infos:
+            record = _recycle_bin_record(info)
+            if record is None or os.path.normcase(record[0]) != os.path.normcase(str(original)):
+                continue
+            data = folder / ("$R" + info.name[2:])
+            if data.is_file() and (best is None or record[1] > best[0]):
+                best = (record[1], info, data)
+    if best is None:
+        raise RuntimeError(f"{original.name} isn't in the Recycle Bin any more")
+    _, info, data = best
+    if not original.parent.is_dir():
+        raise RuntimeError(f"the folder {original.parent.name} doesn't exist any more")
+    shutil.move(str(data), str(original))
+    try:
+        info.unlink()                               # the record of a restored file
+    except OSError:
+        pass
+    return f"{original.name} is back in {original.parent.name}."
 
 
 def _match_processes(app_name: str) -> list[psutil.Process]:

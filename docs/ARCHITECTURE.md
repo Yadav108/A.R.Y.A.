@@ -60,8 +60,20 @@ websocket.py:1396) and join the same pipeline. The phone (arya/server/phone.py) 
   phone block-list, "file the user never named" guard, the policy gate (`arya/core/policy.py`), audit log,
   and exceptions turned into a string for the model. `registry.run()` is the version that never raises.
 - **Danger tiers:** each `TOOL` has `"danger"`: safe, reversible (set_clipboard, save_note, media_control,
-  cancel_timer, move_file, delete_file) or irreversible (close_app). In Phase 1 these are labels only.
-  `policy.py`'s own sets still decide what needs a "yes".
+  cancel_timer, move_file, delete_file) or irreversible (close_app).
+- **Asking first (Phase 2):** `policy.needs_confirmation` asks for every irreversible tool, plus delete and
+  move (`ALWAYS_CONFIRM`; they can be undone, but a misheard file name is easy to miss), plus the existing
+  taint and cloud rules. The parked call waits in `arya/core/confirm.py`. That is one slot, shared with
+  ARYA's own yes/no offers, with a 60 s timeout (`ARYA_CONFIRM_TTL_S`), and a new request replaces the old
+  one and says so. Only the next user turn answers it: `parse_yes_no` on what was said or typed, or the
+  app's Yes/No buttons, which send "yes"/"no". A `confirmed` argument from the model means nothing. On
+  "yes", `confirm.run` awaits the parked coroutine; a plain function runs in a worker thread.
+- **Undo:** reversible tools call `arya/core/undo.push_undo(label, fn)` after they succeed. Delete restores
+  from the Recycle Bin (reads its `$I` records), move moves back, the clipboard gets its old text, a saved
+  note is deleted, volume/mute/pause are reversed, and cancelled timers or reminders restart with the time
+  they had left. A tidy-up is reversed too. The last 20 entries are kept in memory (`ARYA_UNDO_DEPTH`).
+  "Undo that" is an instant route in `_turn_pipeline` (no model). The `undo_last` tool covers longer
+  phrasings. It is blocked from the phone, like the file tools.
 - Some tool selection happens without the model: `_keyword_needs_tool` and the routing eval
   (`arya/eval/routes.yaml`, `python -m arya.eval --routes`) decide whether a turn gets tools at all, because the
   3B model calls tools when it shouldn't if it always sees them.

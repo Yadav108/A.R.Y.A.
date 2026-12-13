@@ -57,7 +57,8 @@ async def _embed_and_store_note(note_id: int, content: str, tag: str) -> None:
 
 # ── CRUD ─────────────────────────────────────────────────────────────────────
 
-async def save_note(content: str, tag: str = "general") -> str:
+async def save_note(content: str, tag: str = "general", on_saved=None) -> str:
+    """on_saved(note_id) is called after the note is stored (the undo stack uses it)."""
     insert_sql = "INSERT INTO research_notes (content, tag) VALUES (?, ?)"
     try:
         with _DB_LOCK:
@@ -70,6 +71,8 @@ async def save_note(content: str, tag: str = "general") -> str:
 
     # Embed in background — doesn't block the response
     asyncio.create_task(_embed_and_store_note(note_id, content, tag or "general"))
+    if on_saved is not None:
+        on_saved(note_id)
 
     return f"Note saved: {content[:50]}..."
 

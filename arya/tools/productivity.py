@@ -231,7 +231,9 @@ async def list_timers() -> str:
     return "; ".join(lines) + "."
 
 
-async def cancel_timer(label: str | None = None) -> str:
+async def cancel_timer(label: str | None = None, on_cancelled=None) -> str:
+    """on_cancelled([(kind, label, seconds_left), …]) is called with what was cancelled (the undo stack uses
+    it)."""
     if not _SCHEDULED:
         return "There's nothing to cancel."
     needle = (label or "").strip().lower()
@@ -239,6 +241,9 @@ async def cancel_timer(label: str | None = None) -> str:
     if not targets:
         names = ", ".join(i.label for i in _SCHEDULED)
         return f"No timer matches '{label}'. Active: {names}."
+    if on_cancelled is not None:
+        now = time.time()
+        on_cancelled([(i.kind, i.label, max(0.0, i.ends_at - now)) for i in targets])
     for item in list(targets):
         item.task.cancel()
         _forget(item.row_id)                 # now, not when the cancelled task gets round to finishing

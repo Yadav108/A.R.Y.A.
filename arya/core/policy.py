@@ -4,7 +4,9 @@ What ARYA may do on this laptop, and when it must ask first.
 Three layers, enforced in code (not by asking the model nicely):
 
 1. Risk tiers — every tool is either run freely or needs a spoken "yes":
-     * CONFIRM: delete, move/rename, close apps — always.
+     * CONFIRM: every tool whose TOOL["danger"] is "irreversible" (close apps), plus delete and move/rename
+       (those can also be undone afterwards: arya/core/undo.py) — always. The waiting question lives in
+       arya/core/confirm.py; only the user's next turn can answer it.
      * Side effects (open a URL, run a command, copy to the clipboard, open an
        app, save a note) need a "yes" once the current request has read
        untrusted text (clipboard, files, command output, web, notes). That text
@@ -24,12 +26,12 @@ from __future__ import annotations
 import fnmatch
 import os
 import re
-import time
 from contextvars import ContextVar
-from dataclasses import dataclass, field
 from pathlib import Path
 
-PENDING_TTL_S = 60.0
+from arya.core import confirm
+
+PENDING_TTL_S = confirm.TTL_S
 
 
 class PolicyError(PermissionError):
@@ -139,7 +141,7 @@ PRIVATE_READS = {"get_clipboard", "read_text_file", "list_folder", "file_search"
 # Requests typed on the phone (arya/server/phone.py) travel over Wi-Fi without HTTPS, so they never touch
 # files, the clipboard or commands, and never delete / move / close anything — even after a "yes".
 REMOTE_BLOCKED = ALWAYS_CONFIRM | {"run_command", "get_clipboard", "set_clipboard", "read_text_file",
-                                   "list_folder", "file_search"}
+                                   "list_folder", "file_search", "undo_last"}
 remote_turn: ContextVar[bool] = ContextVar("remote_turn", default=False)
 
 
@@ -174,22 +176,28 @@ def remote_refusal(message: str) -> str | None:
     return None
 
 
-@dataclass
-class Pending:
-    tool: str
-    args: dict
-    question: str
-    request: str
-    expires: float = field(default_factory=lambda: time.monotonic() + PENDING_TTL_S)
+Pending = confirm.Pending          # the waiting yes/no lives in arya/core/confirm.py (one slot for everything)
 
 
 class _State:
     tainted = False
     tainted_by = ""
     request = ""
-    pending: Pending | None = None
     executed: set = set()          # tools that actually ran during this request
-    last_asked = 0.0               # when ARYA last asked for a yes/no
+
+    @property
+    def pending(self) -> Pending | None:
+        return confirm.current()
+
+    @pending.setter
+    def pending(self, value: Pending | None) -> None:
+        if value is not None:
+            raise ValueError("ask with request_confirmation() or offer(), never by setting the slot")
+        confirm.cancel()
+
+    @property
+    def last_asked(self) -> float:
+        return confirm.last_asked
 
 
 _state = _State()
@@ -210,8 +218,20 @@ def note_result(tool: str) -> None:
         _state.tainted_by = _state.tainted_by or tool
 
 
+def _irreversible(tool: str) -> bool:
+    """The tool's own TOOL["danger"] (arya/tools/registry/) says it can't be undone."""
+    try:
+        from arya.tools import registry
+
+        return registry.get().danger(tool) == "irreversible"
+    except Exception:
+        return False
+
+
 def needs_confirmation(tool: str, args: dict, cloud_mode: bool) -> bool:
-    if tool in ALWAYS_CONFIRM:
+    # Irreversible tools always ask. So do delete and move: they can be undone ("undo that"), but a misheard
+    # file name is too easy to miss, so they ask first as well (the user's choice, Ultron port Phase 2).
+    if tool in ALWAYS_CONFIRM or _irreversible(tool):
         return True
     if tool in SIDE_EFFECTS and _state.tainted:
         return True
@@ -266,48 +286,41 @@ def question_for(tool: str, args: dict, cloud_mode: bool) -> str:
     return q + " Say yes or no."
 
 
-def request_confirmation(tool: str, args: dict, cloud_mode: bool) -> str:
+def request_confirmation(tool: str, args: dict, cloud_mode: bool, run=None) -> str:
+    """Park a tool call until the user says yes; `run` is what the yes does. Returns what ARYA asks (with a
+    note when it replaces an earlier waiting action)."""
     question = question_for(tool, args, cloud_mode)
-    _state.pending = Pending(tool=tool, args=dict(args), question=question, request=_state.request)
-    _state.last_asked = time.monotonic()
-    return question
+    return confirm.request(tool, "", question, run, args=args, request_text=_state.request)
 
 
 def offer(action: str, args: dict, question: str) -> str:
     """Ask a yes/no question that isn't a tool call (e.g. "ask the cloud?"); the answer comes back via
     take_pending() like a tool confirmation, and the app shows the Yes/No buttons."""
-    _state.pending = Pending(tool=action, args=dict(args), question=question, request=_state.request)
-    _state.last_asked = time.monotonic()
-    return question
+    return confirm.request(action, "", question, None, args=args, request_text=_state.request)
 
 
 def asked_recently(window_s: float = 600.0) -> bool:
     """A yes/no question was asked in the last few minutes (but has since expired)."""
-    return time.monotonic() - _state.last_asked < window_s
+    return confirm.asked_recently(window_s)
 
 
 def acted_this_turn() -> bool:
     """Did anything that changes the laptop actually run during this request?"""
     return bool(_state.executed & (ALWAYS_CONFIRM | SIDE_EFFECTS | {"media_control", "set_timer",
                                                                     "set_reminder", "cancel_timer", "pomodoro",
-                                                                    "window_control"}))
+                                                                    "window_control", "undo_last"}))
 
 
 def has_pending() -> bool:
-    p = _state.pending
-    if p is not None and time.monotonic() > p.expires:
-        _state.pending = None
-    return _state.pending is not None
+    return confirm.has_pending()
 
 
 def take_pending() -> Pending | None:
-    p = _state.pending if has_pending() else None
-    _state.pending = None
-    return p
+    return confirm.take()
 
 
 def cancel_pending() -> None:
-    _state.pending = None
+    confirm.cancel()
 
 
 _YES = re.compile(
