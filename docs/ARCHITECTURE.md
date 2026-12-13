@@ -1,7 +1,9 @@
 # ARYA architecture
 
-Written for the Ultron port (`feature/ultron-port`, Phase 0). This describes `main` at ff0c75c (#104) and, where
-noted, the room-camera code from PR #100 (`feature/vision`, open). Line numbers are for `main`.
+Written for the Ultron port (`feature/ultron-port`) and updated at its end. The branch is stacked on
+`feature/vision` (PR #100, the room camera), which is stacked on `main` at ff0c75c (#104). Sections 1–5 describe
+the code as it is on this branch; the line numbers in section 1 are from the Phase 0 survey of `main` and only
+approximate now. Section 6 is the phase plan and what came of it; section 7 lists what was skipped or left to do.
 
 ## 1. From startup to the first voice command
 
@@ -158,12 +160,12 @@ All local SQLite, path `ARYA_DB_PATH` (default `arya/memory/arya.db`):
 
 Ultron reference: `../ultron-ref` (depth-1 clone, read only).
 
-| Phase | Ultron piece | What ARYA already has | Places that change |
+| Phase | Ultron piece | What ARYA had before | Places that change |
 |---|---|---|---|
-| 1 Tool registry | `core/action_loader.py` | 32 tools in `llm.TOOLS` plus an if/elif dispatcher; 13 rule-based skills in a separate cascade | new `arya/core/tool_registry.py`; new `arya/tools/registry/` folder (the name `arya/tools/` is taken by the implementation modules) with one file per tool; `llm.py` `TOOLS` / `_dispatch_tool` / `_execute_tool` (the only users of `TOOLS`); `policy.py` tool sets move into each `TOOL["danger"]` |
-| 2 Confirm + undo | `core/confirm.py`, `core/undo.py` | `arya/core/policy.py` already has a code-enforced gate: `ALWAYS_CONFIRM` (delete/move/close), taint-based confirmation after untrusted text, one pending action, 60 s TTL, spoken yes/no parsed by regex (`parse_yes_no`), never by the model. There is no undo stack. `delete_file` already recycles (Win32 `SHFileOperation`) | `policy.py` (danger tiers, 30 s TTL, "replaced the earlier request"), new `arya/core/undo.py`, confirm buttons in `arya/static/app.html` / `phone.html` and a websocket message, `undo_last` tool, `files.py` / `media.py` undo hooks, run confirmed actions on a worker |
-| 3 Wake word | `core/wake_word.py` (pretrained `hey_jarvis`) | **Done, more fully:** a custom-trained "Hey ARYA" + "Hey NJ" openWakeWord head, Whisper verification, conversation window, barge-in, push-to-talk | Little or nothing; at most a config switch to use a stock openWakeWord model, and a sleep timeout if 8 min is too long |
-| 4 Memory graph | `memory/cerebro_graph.py` | Vector memory + learned facts, no entity graph | new `arya/memory/graph.py` (tables in its own db or `arya.db`), tools `remember_fact` / `recall_memory` / `forget` (irreversible), prompt injection in `llm._system_prompt` next to `learning.recall` |
+| 1 Tool registry | `core/action_loader.py` | 32 tools in `llm.TOOLS` plus an if/elif dispatcher; 13 rule-based skills in a separate cascade | **Done** (the 32 LLM tools; now 43 with the later phases): new `arya/core/tool_registry.py`; new `arya/tools/registry/` folder (the name `arya/tools/` is taken by the implementation modules) with one file per tool; `llm.py` `TOOLS` / `_dispatch_tool` / `_execute_tool` (the only users of `TOOLS`); `policy.py` tool sets move into each `TOOL["danger"]` |
+| 2 Confirm + undo | `core/confirm.py`, `core/undo.py` | `arya/core/policy.py` already has a code-enforced gate: `ALWAYS_CONFIRM` (delete/move/close), taint-based confirmation after untrusted text, one pending action, 60 s TTL, spoken yes/no parsed by regex (`parse_yes_no`), never by the model. There is no undo stack. `delete_file` already recycles (Win32 `SHFileOperation`) | **Done** (TTL kept at 60 s, see decision 5): `policy.py` (danger tiers, "replaced the earlier request"), new `arya/core/undo.py`, confirm buttons in `arya/static/app.html` / `phone.html` and a websocket message, `undo_last` tool, `files.py` / `media.py` undo hooks, run confirmed actions on a worker |
+| 3 Wake word | `core/wake_word.py` (pretrained `hey_jarvis`) | **Done, more fully:** a custom-trained "Hey ARYA" + "Hey NJ" openWakeWord head, Whisper verification, conversation window, barge-in, push-to-talk | **Skipped** (decision 2): nothing changed |
+| 4 Memory graph | `memory/cerebro_graph.py` | Vector memory + learned facts, no entity graph | **Done** with MiniLM vectors, own `graph.db` (section 4): new `arya/memory/graph.py` (tables in its own db or `arya.db`), tools `remember_fact` / `recall_memory` / `forget` (irreversible), prompt injection in `llm._system_prompt` next to `learning.recall` |
 | 5 Tapo C201 | none | **Done in PR #100** (stream, PTZ, presets, privacy, describe, offline handling) as rule-based voice skills | **Done:** thin registry tools `camera_look` / `camera_move` / `camera_preset` / `camera_privacy` over `arya/vision`, undo for move/privacy, `tools/camera_check.py` (next to the other camera scripts, instead of a new `scripts/` folder); see section 5 |
 | 6 Self-written tools | `actions/self_evolution.py` | none | **Done** (approved by the user), off unless `ARYA_SELF_TOOLS=1`: see "Tools ARYA writes" below |
 
@@ -205,18 +207,14 @@ phone. Honest limits: a syntax-tree check is not a proof of safety (hence the se
 and with qwen2.5:3b the code is often wrong (shoe sizes came out as "-4" in testing), and the model sometimes
 answers from its own head instead of calling the new tool. Cloud mode writes better code.
 
-### Things to decide before Phase 1
+### Decisions taken before Phase 1
 
-1. **Base branch.** `feature/ultron-port` starts from `main`. Phase 5 needs PR #100: merge #100 first, or stack
-   this branch on `feature/vision`.
-2. **Phase 3 and 5 overlap.** Recommendation: skip Phase 3 (ARYA's wake word already does more than Ultron's)
-   and shrink Phase 5 to registry wrappers over `arya/vision`.
-3. **Phase 4 vectors.** The prompt's default is the hashing vectorizer because it needs no download, but ARYA
-   already loads all-MiniLM-L6-v2. Recommendation: MiniLM (384 float32), which is better recall at no extra cost.
-4. **Phase 1 scope.** Moving the 32 LLM tools is in scope. The 13 rule-based skills are a different interface
-   (`matches`/`handle`, no LLM) and I would leave them as they are unless you want them in too.
-5. **Confirmation TTL.** The prompt says 30 s, `policy.py` uses 60 s (a spoken answer after a long reply can
-   take longer than 30 s). 30 s for irreversible tools only?
+1. **Base branch:** stacked on `feature/vision`, so PR #100 has to be merged first (or together).
+2. **Phase 3 skipped, Phase 5 shrunk** to registry tools over `arya/vision`: ARYA's trained wake word already
+   does more than Ultron's stock `hey_jarvis`, and the camera itself was already built.
+3. **Phase 4 vectors:** MiniLM (384 float32), already loaded at startup, instead of a hashing vectorizer.
+4. **Phase 1 scope:** the 32 LLM tools only. The 13 rule-based skills stay as they are.
+5. **Confirmation TTL:** kept at 60 s for everything (`ARYA_CONFIRM_TTL_S`); delete and move keep asking too.
 
 ### Conventions to follow
 
@@ -225,6 +223,33 @@ answers from its own head instead of calling the new tool. Cloud mode writes bet
 - Logging: most of ARYA uses `print`, redirected to `%LOCALAPPDATA%\ARYA\logs\arya.log` by the desktop app;
   `arya/vision` and `arya/server/security.py` use `logging`. New modules use `logging.getLogger("arya.<name>")`.
 - `requirements.txt` mostly has no version bounds; new entries get them.
-- Tests: `pytest` (`pytest.ini`, about 1,800 tests) plus `python -m arya.eval` (golden, 87 questions;
-  `--routes`, `--dialogues`, `--lessons`). The full run needs ARYA stopped (RAM).
+- Tests: `pytest` (`pytest.ini`; 2168 passed, 2 skipped at the end of the port) plus `python -m arya.eval`
+  (golden, 87 questions, 79/87 at the end of the port; routing 172/172; `--routes`, `--dialogues`,
+  `--lessons`). The full run needs ARYA stopped (RAM).
 - Windows is the main target (pywin32, winrt OCR, Win32 recycle bin). Linux paths need platform checks.
+- No new dependencies were needed for the port (the sandbox uses `psutil`, already required, on Windows and the
+  standard `resource` module on Linux).
+
+## 7. Skipped and left to do
+
+**Skipped, by decision**
+
+- Phase 3 (wake word): ARYA's trained "Hey ARYA" model with Whisper verification already does more.
+- Everything the task excluded: `ui.py`, avatars, visemes, the task animator, the persona prompt, drone swarm,
+  airspace sentinel, network scanners and every action not named.
+- The 13 rule-based skills stay outside the registry (different interface, no model involved).
+
+**Left to do**
+
+- No undo for next/previous track and Pomodoro; undo is in memory only, so a restart clears it.
+- Recycle Bin restore is Windows-only: on Linux undo of a delete says it can't.
+- Camera undo turns back by the same relative amount, so it can drift a degree or two; going to a preset has no
+  undo (the camera doesn't report where it was).
+- The camera tools and `tools/camera_check.py` are tested with fakes only, not against the real C201.
+  `camera_check.py` sits in `tools/` with the other camera scripts, not in a new `scripts/` folder.
+- Memory graph: only `remember_fact` fills it. Feeding the profile's people and projects and what
+  `learning.py` learns into the graph would make it useful sooner.
+- Tools ARYA writes: the syntax-tree check is not a proof of safety, the Windows memory cap is a polling watch
+  rather than a hard limit, and qwen2.5:3b often writes wrong code or doesn't call the new tool. Not tried in
+  cloud mode yet (it needs a cloud call).
+- `pytest` and the eval can't run while ARYA runs on a 6 GB machine.
