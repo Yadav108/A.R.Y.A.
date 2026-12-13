@@ -56,6 +56,12 @@ All conversation history and notes are stored locally in a SQLite database.
 | **Notes** | Save, retrieve, search, and tag notes (stored in SQLite) |
 | **Study** | Explain concepts (simple / technical / exam mode), formula lookup, flashcard quizzes |
 | **Daily briefing** | Time, weather, recent notes, and system status in one summary |
+| **Undo** | "Undo that" steps back through ARYA's own changes (delete, move, clipboard, notes, volume, timers, camera, memory) |
+| **Memory graph** | Remember, recall and forget people, places and projects and how they connect |
+| **Room camera** | Look, turn, go to a saved view, privacy on/off (only while a Tapo camera is set up) |
+| **Own tools** | "Make yourself a tool that …": ARYA writes a small tool, tests it, and adds it only after your yes (off by default) |
+
+All model tools live one per file in `arya/tools/registry/`; see [Tools, asking first and undo](#tools-asking-first-and-undo).
 
 ---
 
@@ -188,7 +194,7 @@ behind the **^** arrow — drag it onto the taskbar). Tray colours: indigo = rea
 amber = thinking, blue = speaking, teal = in conversation, red = muted. Right-click for: open ARYA,
 mute, privacy mode, status overlay (a small card above the taskbar while the window is closed),
 **start with Windows** (starts quietly in the tray), the action log, quit. Opening the shortcut again
-brings the window back; only one ARYA ever runs. Logs: `%LOCALAPPDATA%\ARYA\logsrya.log`.
+brings the window back; only one ARYA ever runs. Logs: `%LOCALAPPDATA%\ARYA\logs\arya.log`.
 The previous browser page is still at `http://localhost:8000/classic`.
 
 **Security.** ARYA can run commands and read your clipboard, so it only obeys this computer:
@@ -219,6 +225,55 @@ The previous browser page is still at `http://localhost:8000/classic`.
   the sentence is replaced — ARYA never says it did something it didn't.
 - In `ARYA_MODE=cloud`, reading private data (clipboard, files, notes) also asks first, because tool
   results would be sent to Groq. Every confirmation, approval, refusal and block is in the action log.
+
+---
+
+## Tools, asking first and undo
+
+Parts of this design are adapted from [Ultron](https://github.com/AbuZar-Ansarii/Ultron) by AbuZar-Ansarii (MIT
+per its README); the files concerned say so in their header. Details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+**One file per tool.** Each tool the model can call is a file in `arya/tools/registry/` with a `TOOL` dict: name,
+description, JSON-schema parameters, handler and a danger level (`safe`, `reversible`, `irreversible`). They are
+found at startup; to add one, copy `_template.py`. A tool can also give `available` (a function) to be offered
+only when it can work, as the camera tools do.
+
+**Asking first.** Irreversible tools, deleting and moving files, and turning camera privacy off always ask
+"… Say yes or no." The question waits `ARYA_CONFIRM_TTL_S` seconds (60) and only your next words or the app's
+Yes/No buttons answer it, never the model.
+
+**Undo.** "Undo that" (or "undo the last thing you did") reverses ARYA's last change: a deleted file comes back
+from the Recycle Bin, a moved file moves back, the clipboard, a saved note, volume/mute/pause, a cancelled timer,
+a camera turn or privacy switch, a remembered fact, a tool it added. ARYA keeps the last `ARYA_UNDO_DEPTH` (20)
+changes in memory; a restart clears them.
+
+**Memory graph.** "Remember that Sara works on the robot arm project", "what do you know about Sara?", "forget
+Sara". People, places, projects and things are stored with their links in `graph.db` next to `arya.db`, with
+MiniLM vectors. In offline mode up to 3 matching entries (score at least `ARYA_GRAPH_MIN_SCORE`, 0.45) go into
+the prompt; the graph never goes to the cloud. Forgetting asks first.
+
+**Camera tools.** With a Tapo camera set up (see [Room camera](#room-camera-tapo-c201-eyes-and-a-head)) the model
+also gets `camera_look`, `camera_move`, `camera_preset` and `camera_privacy`, for things the voice commands don't
+cover ("is the window open? check the camera"). Without a camera they aren't offered at all. The phone can't use
+them.
+
+**Tools ARYA writes for itself (off by default).** With `ARYA_SELF_TOOLS=1`, say "make yourself a tool that
+converts UK shoe sizes to EU". ARYA writes a small Python function, checks it (only maths, date and text modules;
+no files, network, `eval` or imports outside a short list), runs its examples in a separate process with a time
+and memory limit, shows the code in the app with one test result and asks whether to add it. Only "yes" adds it.
+"What tools have you made?" lists them, "remove the shoe size tool" removes one (undo brings it back).
+
+```env
+ARYA_SELF_TOOLS=1               # default 0
+ARYA_SELF_TOOLS_TIMEOUT_S=10    # longest one run may take
+ARYA_SELF_TOOLS_MEM_MB=256      # memory limit for that run
+```
+
+Tools live in `%LOCALAPPDATA%\ARYA\tools\` (`_pending`, `approved`, `_removed`), never in the repo. Read the code
+before saying yes: with the local 3B model the code is often wrong (a shoe-size tool returned "-4" in testing),
+and the model sometimes answers from its own head instead of using the new tool. Cloud mode writes better code.
+The checks are not a proof of safety, which is why each run is a separate process and nothing is added
+without your yes.
 
 ---
 
@@ -273,8 +328,10 @@ data is stored as embeddings (numbers, never pictures) in `%LOCALAPPDATA%\ARYA\v
    ```
 5. **Models** (~37 MB, git-ignored): `.venv\Scripts\python.exe tools\vision_models.py` downloads the face
    and gesture models. YOLOv8n (people) has to be exported once; the steps are in that file's docstring.
-6. Check it: `.venv\Scripts\python.exe tools\vision_demo.py` (with ARYA stopped) shows the stream with boxes,
-   names and FPS. Arrows pan/tilt.
+6. Check it: `.venv\Scripts\python.exe tools\camera_check.py` (with ARYA stopped) tests the settings, both
+   streams and pan/tilt, and says what to fix ([OK]/[FAIL] lines, passwords never printed); `--move` also turns
+   the camera 10° right and back. `tools\vision_demo.py` shows the stream with boxes, names and FPS. Arrows
+   pan/tilt.
 
 ### Faces
 
@@ -300,6 +357,11 @@ while nobody is enrolled.
 | "camera privacy on/off", "cover the camera" | lens mask on, stream closed, nothing processed (remembered). Plain "privacy on" while the camera runs also switches ARYA to offline mode |
 | "camera status" | online/offline, FPS, who's present, missing models |
 | 👍 / ✋ | thumbs up = "yes" to a pending question; open palm = stop talking and stop tracking |
+
+Anything else about the camera ("is the window open? check the camera", "turn the camera a little left") goes to
+the model, which has the camera tools (see [Tools, asking first and undo](#tools-asking-first-and-undo)).
+"Undo that" turns the camera back or restores privacy mode. Turning privacy off by any route other than the
+voice command asks first.
 
 From the phone only "camera status", "who's there?" and "camera privacy on" work; everything else is refused.
 While the room camera is off, "what do you see?" and "look at me" go to the laptop webcam as before.
@@ -352,9 +414,12 @@ controller overshot by ~20° and kept correcting, which is why it assumes 1 s un
 ```bash
 pip install -r requirements-dev.txt
 pytest                        # all tests (incl. tests/vision, no camera needed), no microphone/GPU needed; uses throwaway data
-python -m arya.eval           # 59 golden questions through ARYA's real answer pipeline
+python -m arya.eval           # 87 golden questions through ARYA's real answer pipeline, plus the routing check
 python -m arya.eval --tag control -v     # one topic, printing every answer
 ```
+
+Stop ARYA first (`ollama stop qwen2.5:3b` too) on a machine with little RAM: the full run loads the same
+models. On the `feature/ultron-port` branch: 2168 passed, 2 skipped; eval 79/87, routing 172/172.
 
 The benchmark (`arya/eval/golden.yaml`) checks each answer for required facts, known wrong
 claims, raw LaTeX and length, uses your real course library but never your conversation history,
@@ -373,15 +438,23 @@ ARYA/
 └── arya/
     ├── core/
     │   ├── llm.py            # LLM logic, tool dispatch, streaming
+    │   ├── tool_registry.py  # finds the one-file tools, calls them
+    │   ├── policy.py         # what asks first, what the phone may do
+    │   ├── confirm.py        # the one pending yes/no question
+    │   ├── undo.py           # "undo that"
+    │   ├── tool_forge.py     # tools ARYA writes: checks, sandboxed runs, approval
     │   └── tts.py            # Piper (local) / edge-tts synthesis
     ├── memory/
     │   ├── database.py       # Conversation history (SQLite)
+    │   ├── graph.py          # memory graph (graph.db)
     │   └── arya.db           # Auto-created on first run
     ├── server/
     │   └── websocket.py      # FastAPI app + WebSocket handler
     ├── static/
     │   └── index.html        # Browser UI
+    ├── vision/               # room camera (Tapo C201)
     └── tools/
+        ├── registry/         # one file per model tool (TOOL dict); _template.py to start a new one
         ├── weather.py        # Open-Meteo
         ├── os_tools.py       # App/URL/file/command
         ├── productivity.py   # Timers, Pomodoro, clipboard
@@ -403,3 +476,8 @@ ARYA/
   the target lost and holds. Pan/tilt sign, field of view and latency must be calibrated per camera.
 - The InsightFace face models are licensed for non-commercial use, YOLOv8 is AGPL-3.0: fine for a personal
   assistant, not for a product.
+- Undo lives in memory only (a restart clears it). Restoring a deleted file from the Recycle Bin is Windows-only;
+  next/previous track and Pomodoro have no undo. Camera undo turns back by the same amount, so it can drift by
+  a degree or two; going to a preset has no undo.
+- Tools ARYA writes can only do maths, dates and text, and with the local model they are often wrong: check
+  the test result it reads out.

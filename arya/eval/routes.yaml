@@ -187,6 +187,13 @@ routes:
   - {say: "what's the CPU usage", route: system status}
   - {say: "what does this error on my screen mean?", route: screen}
 
+  # Undo (arya/core/undo.py): only the short forms; longer sentences go where they did before
+  - {say: "undo that", route: undo, addressed: true}
+  - {say: "Undo.", route: undo}
+  - {say: "take that back", route: undo}
+  - {say: "undo the tidy", route: file agent}
+  - {say: "how do I undo a git commit", route: model}
+
   # Must reach the model, not a handler
   - {say: "explain the Coriolis acceleration", route: model}
   - {say: "tell me a fun fact about space", route: model}

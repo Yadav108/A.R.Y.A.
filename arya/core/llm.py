@@ -495,6 +495,10 @@ _TOOL_KEYWORDS = re.compile(
     r"calculate|percent|convert|"
     r"wikipedia|look up|"
     r"take a note|save (?:a |this )?note|my notes|search notes|note this|remember this|"
+    r"what do you (?:know|remember) about (?!me\b)|forget (?:about|everything about) (?!me\b)|"
+    r"\bcamera\b|"                                          # camera_* tools (declared only with a room camera)
+    r"\b(?:make|write|build|create|teach|add)\b.{0,40}\b(?:tool|skill)s?\b|\b(?:your|my) own tools?\b|"
+    r"\bremove (?:the |your |that )?(?:\w+ )?tool\b|"     # tools ARYA writes (only with ARYA_SELF_TOOLS=1)
     r"explain|describe|simply|technically|for (?:the |an )?exam|"
     r"formula|equation|"
     r"quiz me|test me|flashcards?|questions on|"
@@ -509,7 +513,10 @@ _TOOL_KEYWORDS = re.compile(
 
 
 def _keyword_needs_tool(message: str) -> bool:
-    return bool(_TOOL_KEYWORDS.search(message))
+    if _TOOL_KEYWORDS.search(message):
+        return True
+    from arya.core import tool_forge                     # a tool ARYA wrote ("UK 8 in EU?" -> shoe size tool)
+    return tool_forge.mentions_own_tool(message)
 
 
 # ── Speech helpers ────────────────────────────────────────────────────────────
@@ -582,6 +589,7 @@ async def _get_semantic_context(message: str, exclude: set[str]) -> str:
     SYSTEM_PROMPT — or an empty string when nothing relevant is found.
     """
     learned = ""
+    vec = None
     if not _groq_allowed():                     # what ARYA learned about you never goes to the cloud
         try:
             from arya.memory import learning
@@ -593,9 +601,16 @@ async def _get_semantic_context(message: str, exclude: set[str]) -> str:
             learned += await asyncio.to_thread(lessons.prompt_block, message)
         except Exception as exc:
             print(f"Lessons skipped: {type(exc).__name__}: {exc}")
+        try:                                    # people/places/projects (arya/memory/graph.py): top 3, clear matches only
+            from arya.core.embedder import embed
+            from arya.memory import graph
+            vec = await embed(message)
+            learned += await asyncio.to_thread(graph.prompt_block, message, vec)
+        except Exception as exc:
+            print(f"Memory graph skipped: {type(exc).__name__}: {exc}")
     try:
         from arya.core.embedder import embed
-        vec = await embed(message)
+        vec = vec if vec is not None else await embed(message)
         hits = semantic_search(vec, top_k=3, exclude_content=exclude)
         if not hits:
             return learned
@@ -935,906 +950,28 @@ def grounding_prompt(passages: list, question: str = "") -> str:
     )
 
 
-TOOLS = [
-    {
-        "type": "function",
-        "function": {
-            "name": "get_weather",
-            "description": "Get current weather for a city",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "city": {
-                        "type": "string",
-                        "description": "The city name to fetch weather for",
-                    },
-                    "latitude": {
-                        "type": "number",
-                        "description": "Latitude of the city (optional — looked up from the name if omitted)",
-                    },
-                    "longitude": {
-                        "type": "number",
-                        "description": "Longitude of the city (optional — looked up from the name if omitted)",
-                    },
-                },
-                "required": ["city"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "open_app",
-            "description": "Open an application on Windows by name",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "app_name": {
-                        "type": "string",
-                        "description": "The name of the application to open",
-                    },
-                },
-                "required": ["app_name"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "open_url",
-            "description": "Open a URL in the browser",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "url": {
-                        "type": "string",
-                        "description": "The URL to open in the default browser",
-                    }, \
-                },
-                "required": ["url"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "file_search",
-            "description": "Search for a file by name on Windows",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "filename": {
-                        "type": "string",
-                        "description": "The filename or partial filename to search for",
-                    },
-                    "search_path": {
-                        "type": "string",
-                        "description": "Root directory where search should start",
-                        "default": "C:\\Users",
-                    },
-                },
-                "required": ["filename"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "run_command",
-            "description": (
-                "Run a read-only Windows diagnostic command and return its output. "
-                "Only these commands are allowed: dir, echo, whoami, systeminfo, "
-                "ipconfig, ping, tasklist, where, hostname, ver, date, time, type, "
-                "tree, vol, netstat, driverquery. No shell operators (&, |, ;, <, >)."
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "command": {
-                        "type": "string",
-                        "description": "The Windows terminal command to run",
-                    },
-                },
-                "required": ["command"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "get_system_info",
-            "description": "Get current CPU usage and RAM usage of the computer",
-            "parameters": {
-                "type": "object",
-                "properties": {},
-                "required": [],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "get_battery",
-            "description": "Get current battery percentage and charging status",
-            "parameters": {
-                "type": "object",
-                "properties": {},
-                "required": [],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "set_timer",
-            "description": "Start a countdown timer. Give the duration as hours, minutes and/or seconds, "
-                           "exactly as the user said it (10 minutes -> minutes=10; one hour -> hours=1).",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "hours": {
-                        "type": "number",
-                        "description": "Hours part of the duration",
-                    },
-                    "minutes": {
-                        "type": "number",
-                        "description": "Minutes part of the duration",
-                    },
-                    "seconds": {
-                        "type": "integer",
-                        "description": "Seconds part of the duration",
-                    },
-                    "label": {
-                        "type": "string",
-                        "description": "Label or name for the timer",
-                    },
-                },
-                "required": [],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "pomodoro",
-            "description": "Start a pomodoro study session with focus and break intervals",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "sessions": {
-                        "type": "integer",
-                        "description": "Number of pomodoro sessions, default 1",
-                    },
-                    "label": {
-                        "type": "string",
-                        "description": "Topic or subject being studied",
-                    },
-                },
-                "required": [],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "get_clipboard",
-            "description": "Read the current content of the clipboard",
-            "parameters": {
-                "type": "object",
-                "properties": {},
-                "required": [],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "set_clipboard",
-            "description": "Write or copy text to the clipboard",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "text": {
-                        "type": "string",
-                        "description": "Text to copy to clipboard",
-                    },
-                },
-                "required": ["text"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "calculate",
-            "description": "Exact maths — use it for EVERY number you give instead of calculating yourself: "
-                           "arithmetic, sqrt, exp, log, sin/cos/tan, pi, percentages, solving equations, "
-                           "derivatives, integrals and unit conversions.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "expression": {
-                        "type": "string",
-                        "description": "e.g. '100*exp(-0.3*pi/sqrt(1-0.3^2))', '15 percent of 240', "
-                                       "'solve x^2 - 5x + 6 = 0', 'derivative of x^3*sin(x)', "
-                                       "'integral of x^2 from 0 to 3', '90 km/h to m/s'",
-                    },
-                },
-                "required": ["expression"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "search_wikipedia",
-            "description": "Search Wikipedia and return a short summary of a topic",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "query": {
-                        "type": "string",
-                        "description": "The topic to search on Wikipedia",
-                    },
-                },
-                "required": ["query"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "explain_concept",
-            "description": (
-                "Explain any concept or topic clearly, at the level the user asks for. "
-                "Use for: 'explain X', 'what is X', 'describe X', 'explain X simply', "
-                "'explain X technically', 'explain X for exam'. "
-                "Extract the explanation level from the user message and include it "
-                "in the topic parameter like: 'PID controller simply' or "
-                "'state space technically' or 'transfer function for exam'."
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "topic": {
-                        "type": "string",
-                        "description": "The concept or topic to explain",
-                    },
-                },
-                "required": ["topic"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "formula_lookup",
-            "description": (
-                "Look up engineering or math formulas with variables, "
-                "units and examples. Use for questions like 'what is the formula for X', "
-                "'give me the equation for X'"
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "topic": {
-                        "type": "string",
-                        "description": "The formula topic to look up",
-                    },
-                },
-                "required": ["topic"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "flashcard_quiz",
-            "description": (
-                "Generate flashcard quiz questions on any study topic. "
-                "Use for: 'quiz me on X', 'test me on X', 'give me N questions on X'. "
-                "Include the number in the topic parameter like: '3 questions on control theory'."
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "topic": {
-                        "type": "string",
-                        "description": "The topic to generate questions on",
-                    },
-                },
-                "required": ["topic"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "save_note",
-            "description": (
-                "Save a research note or study note. Extract the actual note content "
-                "from phrases like 'take a note:', 'note this:', 'remember this:', "
-                "'save this:'. The content parameter should contain only the note text, "
-                "not the trigger phrase."
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "content": {
-                        "type": "string",
-                        "description": "The note content to save",
-                    },
-                    "tag": {
-                        "type": "string",
-                        "description": "Category tag like 'thesis', 'exam', 'idea', 'general'",
-                    },
-                },
-                "required": ["content"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "get_notes",
-            "description": "Retrieve saved research or study notes, optionally filtered by tag",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "tag": {
-                        "type": "string",
-                        "description": "Filter notes by tag",
-                    },
-                    "limit": {
-                        "type": "integer",
-                        "description": "Max number of notes to return, default 10",
-                    },
-                },
-                "required": [],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "search_notes",
-            "description": "Search through saved notes by keyword",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "keyword": {
-                        "type": "string",
-                        "description": "Keyword to search in notes",
-                    },
-                },
-                "required": ["keyword"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "get_daily_briefing",
-            "description": "Get a morning briefing with current time, weather, recent notes and system status",
-            "parameters": {
-                "type": "object",
-                "properties": {},
-                "required": [],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "media_control",
-            "description": (
-                "Control music/video playback and system volume on the PC. "
-                "Use for: 'pause', 'resume', 'play music', 'next song', 'skip', "
-                "'previous track', 'volume up', 'turn it down', 'mute', 'unmute'."
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "action": {
-                        "type": "string",
-                        "enum": [
-                            "play", "pause", "next", "previous", "stop",
-                            "volume_up", "volume_down", "mute",
-                        ],
-                        "description": "The media action. 'mute' toggles mute on/off.",
-                    },
-                    "percent": {
-                        "type": "integer",
-                        "description": "For volume_up/volume_down: how many percent to change, as the user said "
-                                       "it ('by 15%' -> 15). Default 10.",
-                    },
-                },
-                "required": ["action"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "set_reminder",
-            "description": (
-                "Remind the user about something at a clock time or after a delay. "
-                "Use for: 'remind me at 17:30 to call mom', 'remind me in 20 minutes to check the oven'. "
-                "Give exactly one of at_time or in_minutes."
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "message": {
-                        "type": "string",
-                        "description": "What to remind the user about, e.g. 'call mom'",
-                    },
-                    "at_time": {
-                        "type": "string",
-                        "description": "24-hour clock time HH:MM, e.g. '17:30'. Tomorrow if already past today.",
-                    },
-                    "in_minutes": {
-                        "type": "number",
-                        "description": "Minutes from now",
-                    },
-                },
-                "required": ["message"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "list_timers",
-            "description": "List active timers, reminders and pomodoros with the time remaining on each",
-            "parameters": {
-                "type": "object",
-                "properties": {},
-                "required": [],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "cancel_timer",
-            "description": "Cancel an active timer, reminder or pomodoro by its label, or all of them if no label is given",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "label": {
-                        "type": "string",
-                        "description": "Label (or part of it) of the timer to cancel; omit to cancel all",
-                    },
-                },
-                "required": [],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "plot_function",
-            "description": "Draw a graph of one or more maths functions on screen, e.g. 'plot sin x and cos x', "
-                           "'graph e^(-t) times cos(3t)'. Use x (or t) as the variable.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "expressions": {"type": "array", "items": {"type": "string"},
-                                    "description": "Expressions like 'sin(x)', 'exp(-0.5*t)*cos(3*t)', 'x^2 - 4'"},
-                    "x_min": {"type": "number", "description": "Start of the x range as a plain decimal number "
-                                                               "(e.g. 0, -3.1416); default -10"},
-                    "x_max": {"type": "number", "description": "End of the x range as a plain decimal number "
-                                                               "(e.g. 6.2832 for 2 pi); default 10"},
-                    "title": {"type": "string"},
-                },
-                "required": ["expressions"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "plot_system",
-            "description": "Plot the step, impulse or Bode response of a control system on screen and compute "
-                           "overshoot, rise/settling time, bandwidth and stability. Give a transfer function "
-                           "(numerator/denominator coefficients, highest power of s first), or a second-order "
-                           "system (natural_frequency + damping_ratio), or a first-order one (time_constant).",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "kind": {"type": "string", "enum": ["step", "impulse", "bode"]},
-                    "numerator": {"type": "array", "items": {"type": "number"},
-                                  "description": "e.g. [10] for 10"},
-                    "denominator": {"type": "array", "items": {"type": "number"},
-                                    "description": "e.g. [1, 2, 10] for s^2 + 2s + 10"},
-                    "natural_frequency": {"type": "number", "description": "ωn in rad/s"},
-                    "damping_ratio": {"type": "number", "description": "ζ"},
-                    "time_constant": {"type": "number", "description": "τ in seconds (first-order system)"},
-                    "gain": {"type": "number", "description": "static gain K (default 1)"},
-                },
-                "required": ["kind"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "draw_diagram",
-            "description": "Draw a block diagram or flowchart on screen, e.g. a control loop, signal chain or "
-                           "process. Describe it as connections 'From -> To' (optionally 'From -> To : signal'). "
-                           "For control loops include the feedback path from the sensor back to the controller "
-                           "or summing point.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "connections": {"type": "array", "items": {"type": "string"},
-                                    "description": "e.g. ['Setpoint -> Controller', 'Controller -> Motor : voltage', "
-                                                   "'Motor -> Encoder', 'Encoder -> Controller : feedback']"},
-                    "title": {"type": "string"},
-                    "direction": {"type": "string", "enum": ["LR", "TD"],
-                                  "description": "LR = left to right (block diagrams), TD = top down (flowcharts)"},
-                },
-                "required": ["connections"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "list_folder",
-            "description": "List the most recent files in a folder, e.g. 'what's in my Downloads'.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "path": {"type": "string", "description": "Folder, e.g. 'Downloads', 'Desktop', 'Documents/Thesis'"},
-                    "limit": {"type": "integer", "description": "How many items to list (default 15)"},
-                },
-                "required": ["path"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "read_text_file",
-            "description": "Read a plain-text file (txt, md, csv, code…) aloud or to answer questions about it.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "path": {"type": "string", "description": "File path, e.g. 'Desktop/todo.txt'"},
-                },
-                "required": ["path"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "move_file",
-            "description": "Move or rename a file. The user is asked to confirm automatically.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "source": {"type": "string", "description": "The file to move, e.g. 'Downloads/report.pdf'"},
-                    "destination": {"type": "string",
-                                    "description": "Target folder (e.g. 'Documents') or new file name to rename"},
-                },
-                "required": ["source", "destination"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "delete_file",
-            "description": "Move a file to the Recycle Bin. The user is asked to confirm automatically.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "path": {"type": "string",
-                             "description": "The file the user named, with its folder, e.g. 'Downloads/<name>'. "
-                                            "Never guess a file name."},
-                },
-                "required": ["path"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "close_app",
-            "description": "Close a running application's windows. The user is asked to confirm automatically.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "app_name": {"type": "string", "description": "e.g. 'Spotify', 'Chrome', 'Word'"},
-                },
-                "required": ["app_name"],
-            },
-        },
-    },
-]
+
+def tool_declarations() -> list[dict]:
+    """The tools the model may call: one file each in arya/tools/registry/ (see arya/core/tool_registry.py)."""
+    from arya.tools import registry
+
+    return registry.get().declarations()
+
+
+def _tool_context() -> dict:
+    """What a tool handler may ask for by name (tool_registry.CONTEXT_KEYS)."""
+    from arya.core import policy
+
+    return {"request": policy._state.request or "", "remote": policy.remote_turn.get(),
+            "emit_artifact": emit_artifact, "set_spoken": _visual_spoken.set}
 
 
 async def _dispatch_tool(tool_name: str, args: dict) -> str:
-    """Route a tool call to its implementation. Raises on bad arguments."""
-    # Small local models often send the *string* "null"/"none" for optional
-    # arguments instead of omitting them — treat those as missing.
-    args = {
-        k: v for k, v in args.items()
-        if not (isinstance(v, str) and v.strip().lower() in {"", "null", "none", "undefined"})
-    }
-    if tool_name == "get_weather":
-        from arya.tools.weather import geocode, get_weather
+    """Run one tool from the registry. Raises on bad arguments or an unknown tool; _execute_tool turns that
+    into text for the model."""
+    from arya.tools import registry
 
-        try:
-            city = str(args["city"])
-        except (KeyError, TypeError, ValueError) as exc:
-            raise RuntimeError("Model returned incomplete or invalid weather arguments.") from exc
-        try:
-            latitude = float(args["latitude"])
-            longitude = float(args["longitude"])
-        except (KeyError, TypeError, ValueError):
-            # Small local models don't know coordinates — look the city up.
-            latitude, longitude, city = await geocode(city)
-
-        return await get_weather(city=city, latitude=latitude, longitude=longitude)
-    elif tool_name == "open_app":
-        try:
-            app_name = str(args["app_name"])
-        except (KeyError, TypeError, ValueError) as exc:
-            raise RuntimeError("Model returned incomplete or invalid app arguments.") from exc
-
-        from arya.tools.os_tools import open_app
-
-        return await open_app(app_name=app_name)
-    elif tool_name == "open_url":
-        try:
-            url = str(args["url"])
-        except (KeyError, TypeError, ValueError) as exc:
-            raise RuntimeError("Model returned incomplete or invalid URL arguments.") from exc
-
-        from arya.tools.os_tools import open_url
-
-        return await open_url(url=url)
-    elif tool_name == "file_search":
-        try:
-            filename = str(args["filename"])
-            search_path = str(args.get("search_path", "C:\\Users"))
-        except (TypeError, ValueError) as exc:
-            raise RuntimeError("Model returned incomplete or invalid file search arguments.") from exc
-
-        from arya.tools.os_tools import file_search
-
-        return await file_search(filename=filename, search_path=search_path)
-    elif tool_name == "run_command":
-        try:
-            command = str(args["command"])
-        except (KeyError, TypeError, ValueError) as exc:
-            raise RuntimeError("Model returned incomplete or invalid command arguments.") from exc
-
-        from arya.tools.os_tools import run_command
-
-        return await run_command(command=command)
-    elif tool_name == "get_system_info":
-        from arya.tools.system_info import get_system_info
-
-        return await get_system_info()
-    elif tool_name == "get_battery":
-        from arya.tools.system_info import get_battery
-
-        return await get_battery()
-    elif tool_name == "set_timer":
-        try:
-            duration_seconds = round(float(args.get("hours") or 0) * 3600 + float(args.get("minutes") or 0) * 60
-                                     + float(args.get("seconds") or 0) + float(args.get("duration_seconds") or 0))
-            label = str(args.get("label", "Timer"))
-        except (TypeError, ValueError) as exc:
-            raise RuntimeError("Model returned invalid timer arguments.") from exc
-        # The user's own words win over the model's arithmetic (from the log: "a timer of one hour" ->
-        # minutes=1, and the timer rang a minute later).
-        from arya.core import policy
-        from arya.tools import alarms
-        said = alarms.duration_seconds(policy._state.request or "")
-        if said and round(said) != duration_seconds:
-            print(f"Timer: model said {duration_seconds}s, the request says {round(said)}s — using the request")
-            duration_seconds = round(said)
-        if duration_seconds <= 0:
-            raise RuntimeError("Timer needs a duration — ask the user how long.")
-
-        from arya.tools.productivity import set_timer
-
-        return await set_timer(duration_seconds=duration_seconds, label=label)
-    elif tool_name == "pomodoro":
-        try:
-            sessions = int(args.get("sessions", 1))
-            label = str(args.get("label", "Study"))
-        except (TypeError, ValueError) as exc:
-            raise RuntimeError("Model returned incomplete or invalid pomodoro arguments.") from exc
-
-        from arya.tools.productivity import pomodoro
-
-        return await pomodoro(sessions=sessions, label=label)
-    elif tool_name == "get_clipboard":
-        from arya.tools.productivity import get_clipboard
-
-        return await get_clipboard()
-    elif tool_name == "set_clipboard":
-        try:
-            text = str(args["text"])
-        except (KeyError, TypeError, ValueError) as exc:
-            raise RuntimeError("Model returned incomplete or invalid clipboard arguments.") from exc
-
-        from arya.tools.productivity import set_clipboard
-
-        return await set_clipboard(text=text)
-    elif tool_name == "calculate":
-        try:
-            expression = str(args["expression"])
-        except (KeyError, TypeError, ValueError) as exc:
-            raise RuntimeError("Model returned incomplete or invalid calculation arguments.") from exc
-
-        from arya.tools.knowledge import calculate
-
-        return await calculate(expression=expression)
-    elif tool_name == "search_wikipedia":
-        try:
-            query = str(args["query"])
-        except (KeyError, TypeError, ValueError) as exc:
-            raise RuntimeError("Model returned incomplete or invalid Wikipedia arguments.") from exc
-
-        from arya.tools.knowledge import search_wikipedia
-
-        return await search_wikipedia(query=query)
-    elif tool_name == "explain_concept":
-        try:
-            topic = str(args["topic"])
-        except (KeyError, TypeError, ValueError) as exc:
-            raise RuntimeError("Model returned incomplete or invalid explain_concept arguments.") from exc
-
-        lowered_topic = topic.lower()
-        if "simply" in lowered_topic or "simple" in lowered_topic:
-            level = "simple"
-        elif "technically" in lowered_topic or "technical" in lowered_topic:
-            level = "technical"
-        elif "exam" in lowered_topic:
-            level = "exam"
-        else:
-            level = "simple"
-
-        cleaned_topic = re.sub(r"\b(simply|simple|technically|technical|exam)\b", "", topic, flags=re.IGNORECASE)
-        cleaned_topic = re.sub(r"\s+", " ", cleaned_topic).strip()
-        if not cleaned_topic:
-            cleaned_topic = topic
-
-        from arya.tools.study import explain_concept
-
-        return await explain_concept(topic=cleaned_topic, level=level)
-    elif tool_name == "formula_lookup":
-        try:
-            topic = str(args["topic"])
-        except (KeyError, TypeError, ValueError) as exc:
-            raise RuntimeError("Model returned incomplete or invalid formula_lookup arguments.") from exc
-
-        from arya.tools.study import formula_lookup
-
-        return await formula_lookup(topic=topic)
-    elif tool_name == "flashcard_quiz":
-        try:
-            topic = str(args["topic"])
-        except (KeyError, TypeError, ValueError) as exc:
-            raise RuntimeError("Model returned incomplete or invalid flashcard_quiz arguments.") from exc
-
-        match = re.search(r"\d+", topic)
-        num_questions = int(match.group()) if match else 3
-        cleaned_topic = re.sub(r"\d+", "", topic)
-        cleaned_topic = re.sub(r"\s+", " ", cleaned_topic).strip()
-        if not cleaned_topic:
-            cleaned_topic = topic
-
-        from arya.tools.study import flashcard_quiz
-
-        return await flashcard_quiz(topic=cleaned_topic, num_questions=num_questions)
-    elif tool_name == "save_note":
-        try:
-            content = str(args["content"])
-            tag = str(args.get("tag", "general"))
-        except (KeyError, TypeError, ValueError) as exc:
-            raise RuntimeError("Model returned incomplete or invalid note arguments.") from exc
-
-        from arya.tools.notes import save_note
-
-        return await save_note(content=content, tag=tag)
-    elif tool_name == "get_notes":
-        from arya.tools.notes import get_notes
-
-        return await get_notes(tag=args.get("tag"), limit=args.get("limit", 10))
-    elif tool_name == "search_notes":
-        try:
-            keyword = str(args["keyword"])
-        except (KeyError, TypeError, ValueError) as exc:
-            raise RuntimeError("Model returned incomplete or invalid search_notes arguments.") from exc
-
-        from arya.tools.notes import search_notes
-
-        return await search_notes(keyword=keyword)
-    elif tool_name == "get_daily_briefing":
-        return await get_daily_briefing()
-    elif tool_name == "media_control":
-        from arya.tools.media import media_control
-
-        # Each volume key press is 2 %, so percent -> presses ("by 15%" = 8 presses ≈ 16 %).
-        if args.get("percent") is not None:
-            steps = max(1, round(float(args["percent"]) / 2))
-        elif args.get("steps") is not None:
-            steps = int(args["steps"])
-        else:
-            steps = 5
-        return await media_control(action=str(args.get("action", "")), steps=steps)
-    elif tool_name == "set_reminder":
-        try:
-            reminder_message = str(args["message"])
-        except (KeyError, TypeError, ValueError) as exc:
-            raise RuntimeError("Model returned incomplete reminder arguments.") from exc
-
-        from arya.tools.productivity import set_reminder
-
-        in_minutes = args.get("in_minutes")
-        return await set_reminder(
-            message=reminder_message,
-            at_time=args.get("at_time"),
-            in_minutes=float(in_minutes) if in_minutes not in (None, "") else None,
-        )
-    elif tool_name == "list_timers":
-        from arya.tools.productivity import list_timers
-
-        return await list_timers()
-    elif tool_name == "cancel_timer":
-        from arya.tools.productivity import cancel_timer
-
-        return await cancel_timer(label=args.get("label"))
-    elif tool_name in ("plot_function", "plot_system", "draw_diagram"):
-        from arya.knowledge import visuals
-
-        if tool_name == "plot_function":
-            exprs = args.get("expressions") or args.get("expression") or []
-            result = await asyncio.to_thread(
-                visuals.plot_function, exprs if isinstance(exprs, list) else [exprs],
-                args.get("x_min", -10), args.get("x_max", 10), str(args.get("title") or ""))
-        elif tool_name == "plot_system":
-            result = await asyncio.to_thread(
-                visuals.plot_system, str(args.get("kind") or "step"), args.get("numerator"), args.get("denominator"),
-                args.get("natural_frequency"), args.get("damping_ratio"), args.get("time_constant"), args.get("gain"))
-        else:
-            title = str(args.get("title") or "")
-            result = visuals.diagram(visuals.close_loop(args.get("connections") or [], title), title,
-                                     str(args.get("direction") or "LR"))
-        _visual_spoken.set(visuals.spoken_summary(result))
-        facts = "; ".join(result.get("facts") or [])
-        emit_artifact("VISUAL", {**{k: v for k, v in result.items() if k != "facts"},
-                                 "caption": result["caption"] + (f" — {facts}" if facts and result["type"] == "image" else "")})
-        return (f"Shown on screen: {result['caption']}." + (f" Computed: {facts}." if facts else "")
-                + " Don't repeat the diagram, data or code in your reply — just say it's on screen and"
-                  " mention at most two key numbers.")
-    elif tool_name in ("list_folder", "read_text_file", "move_file", "delete_file", "close_app"):
-        from arya.tools import files
-
-        try:
-            if tool_name == "list_folder":
-                return await files.list_folder(path=str(args.get("path", "Downloads")),
-                                               limit=int(args.get("limit") or 15))
-            if tool_name == "read_text_file":
-                return await files.read_text_file(path=str(args["path"]))
-            if tool_name == "move_file":
-                return await files.move_file(source=str(args["source"]), destination=str(args["destination"]))
-            if tool_name == "delete_file":
-                return await files.delete_file(path=str(args["path"]))
-            return await files.close_app(app_name=str(args["app_name"]))
-        except KeyError as exc:
-            raise RuntimeError(f"Missing argument {exc} for {tool_name}.") from exc
-    else:
-        raise RuntimeError(f"Unsupported tool requested by model: {tool_name}")
+    return await registry.get().call(tool_name, args, _tool_context())
 
 
 async def _execute_tool(tool_name: str, args: dict, confirmed: bool = False) -> str:
@@ -1862,13 +999,20 @@ async def _execute_tool(tool_name: str, args: dict, confirmed: bool = False) -> 
 
     cloud = ARYA_MODE == "cloud" or _cloud_turn.get()
     if not confirmed and policy.needs_confirmation(tool_name, args, cloud):
-        question = policy.request_confirmation(tool_name, args, cloud)
+        parked = dict(args)
+
+        async def run_after_yes() -> str:        # only arya/core/confirm.py calls this, after the user's yes
+            return await _execute_tool(tool_name, parked, confirmed=True)
+
+        question = policy.request_confirmation(tool_name, args, cloud, run=run_after_yes)
         log_event("confirmation_requested", tool=tool_name, tainted_by=policy._state.tainted_by or None)
         raise policy.ConfirmationRequired(question)
 
     started = time.monotonic()
     try:
         result = await _dispatch_tool(tool_name, args)
+    except policy.ConfirmationRequired:
+        raise                                   # a tool that asks the user itself (camera_look: "send it to the cloud?")
     except policy.PolicyError as exc:
         print(f"Tool blocked ({tool_name}): {exc}")
         log_event("blocked", tool=tool_name, reason=str(exc)[:200])
@@ -1965,11 +1109,11 @@ async def _multi_part_pipeline(message: str, parts: list[str], messages: list[di
             else:
                 # Independent part: exactly like a fresh one-tool request (what small models do best).
                 context = base + [{"role": "user", "content": part}]
-            completion = await _complete(MODEL_NAME, context, tools=TOOLS, temperature=0)
+            completion = await _complete(MODEL_NAME, context, tools=tool_declarations(), temperature=0)
             if not completion.tool_calls:
                 completion = await _complete(
                     MODEL_NAME, context + [{"role": "system", "content": _ACT_NUDGE}],
-                    tools=TOOLS, temperature=0)
+                    tools=tool_declarations(), temperature=0)
             if not completion.tool_calls:
                 results.append((part, None))
                 continue
@@ -2097,6 +1241,7 @@ async def _tool_pipeline(
     multi_part = bool(_MULTI_PART.search(message))
     seen_calls: set[tuple[str, str]] = set()
     assistant_response = ""
+    ran_tool = False                                     # "Done." only if something actually ran
     _visual_spoken.set(None)
     cap = None if wants_detail(message) else ANSWER_MAX_TOKENS     # same length rule as chat answers
     for step in range(MAX_TOOL_STEPS + 1):
@@ -2110,7 +1255,7 @@ async def _tool_pipeline(
         last_failed = step > 0 and str(messages[-1].get("content", "")).find("failed:") != -1
         allow_tools = step == 0 or (step < MAX_TOOL_STEPS and (multi_part or last_failed))
         completion = await _complete(
-            model, messages, tools=TOOLS if allow_tools else None, temperature=0,
+            model, messages, tools=tool_declarations() if allow_tools else None, temperature=0,
             max_tokens=(cap + 80) if cap else None,      # room for a tool call; final text trimmed below
         )
 
@@ -2123,7 +1268,7 @@ async def _tool_pipeline(
                 model, [{"role": "system", "content": _system_prompt(with_tools=True)},
                         {"role": "user", "content": message},
                         {"role": "system", "content": _ACT_NUDGE}],
-                tools=TOOLS, temperature=0,
+                tools=tool_declarations(), temperature=0,
             )
 
         if not completion.tool_calls:
@@ -2145,6 +1290,7 @@ async def _tool_pipeline(
         from arya.core.policy import ConfirmationRequired
         try:
             tool_result = await _execute_tool(tool_name, args)
+            ran_tool = True
         except ConfirmationRequired as ask:
             # Stop here and ask the user; their "yes" runs it (stream_with_tools).
             # The question is NOT saved to history: small models copy it as
@@ -2187,7 +1333,9 @@ async def _tool_pipeline(
                 ln for ln in assistant_response.splitlines()
                 if not re.search(r"->|→|\\u003e", ln)).strip() or shown   # \\u003e = JSON-escaped ">"
     if not assistant_response.strip():
-        assistant_response = "Done."
+        # An empty reply with no tool run means the model failed (e.g. a call Ollama couldn't parse): saying
+        # "Done." then claims something that never happened.
+        assistant_response = "Done." if ran_tool else "Sorry, I didn't manage that. Could you say it another way?"
 
     said = _as_said(assistant_response)
     resp_id = save_message("assistant", said)
@@ -2245,6 +1393,51 @@ _STATUS = [
     (re.compile(r"\b(?:cpu|processor usage|ram usage|memory usage|system (?:status|info|usage)|how busy)\b",
                 re.IGNORECASE), "get_system_info"),
 ]
+
+
+# "Undo that" / "undo" / "take that back" on its own: the undo stack directly (arya/core/undo.py), no model.
+# Longer sentences ("undo the tidy", "how do I undo a git commit") go elsewhere.
+_UNDO_ASK = re.compile(
+    r"^\W*(?:(?:hey|ok|okay)\s+)?(?:arya\W+)?(?:please\s+)?(?:can you\s+)?"
+    r"(?:undo|reverse|take back|put back)(?:\s+(?:that|it|this|the last (?:thing|action|one|change)|"
+    r"what you (?:just )?did))?|^\W*(?:please\s+)?(?:take|put)\s+(?:that|it)\s+back",
+    re.IGNORECASE)
+
+
+def quick_undo_command(message: str) -> bool:
+    text = re.sub(r"\W*(?:please|thanks|thank you)?\W*$", "", message.strip(), flags=re.IGNORECASE)
+    match = _UNDO_ASK.match(text)
+    return bool(match) and not text[match.end():].strip(" ,.!?")
+
+
+# "Make yourself a tool that converts shoe sizes": straight to propose_tool (arya/core/tool_forge.py), only with
+# ARYA_SELF_TOOLS=1. A 3B model often fails to produce this tool call at all, and once earlier turns are in view
+# it may call a different tool; the task is in the sentence, so no model is needed to pick it.
+_TOOL_ASK = re.compile(
+    r"^\W*(?:(?:hey|ok|okay)\s+)?(?:arya\W+)?(?:please\s+)?(?:(?:can|could|would) you\s+)?(?:please\s+)?"
+    r"(?:make|write|build|create|code|program)\s+(?:(?:yourself|for yourself|me)\s+)?(?:a\s+|an\s+)?(?:new\s+)?"
+    r"(?:little\s+|small\s+|simple\s+)?(?:tool|skill)\s+(?:that|which|to|for)\s+(?P<task>.{4,200}?)\W*$",
+    re.IGNORECASE)
+_SLUG_SKIP = {"a", "an", "the", "of", "to", "in", "on", "for", "and", "or", "my", "me", "i", "that", "which", "is",
+              "are", "how", "many", "much", "what", "it", "its", "from", "into", "with", "by", "tells", "tell",
+              "gives", "give", "says", "say", "lets", "can", "will", "would", "some", "any", "there", "left"}
+
+
+def quick_tool_request(message: str) -> tuple[str, str] | None:
+    """(name, task) for "make yourself a tool that ...", else None. Off unless ARYA_SELF_TOOLS=1."""
+    from arya.core import tool_forge
+    if not tool_forge.enabled():
+        return None
+    match = _TOOL_ASK.match(message.strip())
+    if not match:
+        return None
+    task = match.group("task").strip()
+    words = [w for w in re.findall(r"[a-z0-9]+", task.lower()) if w not in _SLUG_SKIP]
+    words = [w[:-1] if w.endswith("s") and len(w) > 4 and not w.endswith("ss") else w for w in words]
+    name = "_".join(words[:4])[:40].strip("_")
+    if len(name) < 3 or not name[0].isalpha():
+        name = "my_tool_" + name if name else "my_tool"
+    return name, task
 
 
 def quick_status_command(message: str) -> str | None:
@@ -2454,7 +1647,7 @@ def _as_said(text: str) -> str:
 
 
 _SPOKEN_RESULT_TOOLS = {"delete_file", "move_file", "close_app", "set_clipboard", "open_app", "open_url",
-                        "save_note", "media_control"}
+                        "save_note", "media_control", "propose_tool", "remove_tool", "camera_privacy"}
 
 
 async def _report_confirmed(pending, result: str) -> str:
@@ -2873,7 +2066,9 @@ async def _turn_pipeline(message: str):
         if answer is True:
             log_event("confirmation_approved", tool=pending.tool)
             print(f"Confirmed: {pending.tool} {pending.args}")
-            result = await _execute_tool(pending.tool, pending.args, confirmed=True)
+            from arya.core import confirm
+            result = (await confirm.run(pending) if pending.run is not None
+                      else await _execute_tool(pending.tool, pending.args, confirmed=True))
             save_message("user", message)
             reply = await _report_confirmed(pending, result)
             save_message("assistant", reply)
@@ -3374,6 +2569,30 @@ async def _turn_pipeline(message: str):
         save_message("user", message)
         save_message("assistant", listing)
         yield listing
+        return
+
+    if quick_undo_command(message):
+        print("Instant command: undo_last")
+        _route_taken["name"] = "undo"
+        result = await _execute_tool("undo_last", {})
+        save_message("user", message)
+        save_message("assistant", result)
+        yield result
+        return
+
+    tool_ask = quick_tool_request(message)
+    if tool_ask is not None:
+        from arya.core.policy import ConfirmationRequired
+        print(f"Instant command: propose_tool {tool_ask}")
+        _route_taken["name"] = "own tool"
+        try:
+            result = await _execute_tool("propose_tool", {"name": tool_ask[0], "task": tool_ask[1]})
+        except ConfirmationRequired as ask:
+            result = ask.question
+        save_message("user", message)
+        save_message("assistant", result)
+        for sentence in split_sentences(result):
+            yield sentence
         return
 
     status_tool = quick_status_command(message)

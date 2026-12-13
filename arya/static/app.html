@@ -680,6 +680,11 @@
       fig.appendChild(box);
       renderMermaid(v.mermaid).then((svg) => { box.innerHTML = svg; scroll(); })
         .catch(() => { box.textContent = "Couldn't draw this diagram."; });
+    } else if (v.type === "code") {                  // a tool ARYA wrote, shown before the user says yes
+      const pre = Object.assign(document.createElement("pre"), { textContent: v.code || "" });
+      Object.assign(pre.style, { maxHeight: "360px", overflow: "auto", padding: "10px", borderRadius: "8px",
+                                 background: "rgba(0,0,0,.35)", fontSize: "12.5px", whiteSpace: "pre" });
+      fig.appendChild(pre);
     }
     fig.appendChild(Object.assign(document.createElement("figcaption"), { textContent: v.caption || "" }));
     const anchor = msg.querySelector(".sources") || msg.querySelector(".bubble");

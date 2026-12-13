@@ -172,6 +172,8 @@ def apply_moves(moves: list[tuple[str, str]], record: bool = True) -> tuple[int,
     if record and undo:
         _undo_file().parent.mkdir(parents=True, exist_ok=True)
         _undo_file().write_text(json.dumps({"ts": time.time(), "moves": undo}), encoding="utf-8")
+        from arya.core.undo import push_undo                # "undo that" works too, not only "undo the tidy"
+        push_undo(f"tidy {Path(undo[0][1]).parent.name}", undo_tidy)
     return done, undo
 
 
