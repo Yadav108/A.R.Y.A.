@@ -10,6 +10,7 @@ Every *.py file in the folder (files starting with "_" are skipped) may define o
         "parameters": {"type": "object", "properties": {...}, "required": [...]},   # JSON schema
         "handler": open_app,                 # def / async def handler(args: dict, <context names>...)
         "danger": "safe",                    # "safe" | "reversible" | "irreversible"
+        "available": camera_configured,      # optional: declared to the model only while this returns True
     }
 
 The handler gets the model's arguments as its first parameter, plus only those context values it names in its
@@ -66,6 +67,15 @@ class ToolRecord:
     handler: Callable[..., Any]
     danger: str = "safe"
     file: str = ""
+    available: Callable[[], bool] | None = None    # None = always; else declared only while it returns True
+
+    def is_available(self) -> bool:
+        if self.available is None:
+            return True
+        try:
+            return bool(self.available())
+        except Exception:
+            return False
 
     def declaration(self) -> dict:
         """OpenAI-style function declaration (what Ollama and Groq both take)."""
@@ -127,8 +137,11 @@ def validate(tool: Any, file: str = "") -> tuple[ToolRecord | None, str]:
     danger = tool.get("danger", "safe")
     if danger not in DANGER_LEVELS:
         return None, f"{name}: TOOL['danger'] must be one of {', '.join(DANGER_LEVELS)}, not {danger!r}."
+    available = tool.get("available")
+    if available is not None and not callable(available):
+        return None, f"{name}: TOOL['available'] must be a function returning True/False."
     return ToolRecord(name=name, description=description.strip(), parameters=_lower_types(parameters),
-                      handler=handler, danger=danger, file=file), ""
+                      handler=handler, danger=danger, file=file, available=available), ""
 
 
 # ── Calling ───────────────────────────────────────────────────────────────────
@@ -158,7 +171,8 @@ class ToolRegistry:
         return len(self._records)
 
     def declarations(self) -> list[dict]:
-        return [r.declaration() for r in self._records.values()]
+        """What the model sees: every tool whose `available` check passes (asked fresh each time)."""
+        return [r.declaration() for r in self._records.values() if r.is_available()]
 
     def has(self, name: str) -> bool:
         return name in self._records

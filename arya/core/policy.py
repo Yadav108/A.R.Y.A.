@@ -141,7 +141,9 @@ PRIVATE_READS = {"get_clipboard", "read_text_file", "list_folder", "file_search"
 # Requests typed on the phone (arya/server/phone.py) travel over Wi-Fi without HTTPS, so they never touch
 # files, the clipboard or commands, and never delete / move / close anything — even after a "yes".
 REMOTE_BLOCKED = ALWAYS_CONFIRM | {"run_command", "get_clipboard", "set_clipboard", "read_text_file",
-                                   "list_folder", "file_search", "undo_last"}
+                                   "list_folder", "file_search", "undo_last",
+                                   # the room camera is moved and used only at the laptop (as arya/vision/skills.py)
+                                   "camera_look", "camera_move", "camera_preset", "camera_privacy"}
 remote_turn: ContextVar[bool] = ContextVar("remote_turn", default=False)
 
 
@@ -233,6 +235,8 @@ def needs_confirmation(tool: str, args: dict, cloud_mode: bool) -> bool:
     # file name is too easy to miss, so they ask first as well (the user's choice, Ultron port Phase 2).
     if tool in ALWAYS_CONFIRM or _irreversible(tool):
         return True
+    if tool == "camera_privacy" and str(args.get("on", True)).strip().lower() in {"false", "0", "off", "no"}:
+        return True                     # uncovering the room camera is never the model's call alone
     if tool in SIDE_EFFECTS and _state.tainted:
         return True
     if cloud_mode and tool in PRIVATE_READS:
@@ -268,6 +272,8 @@ def question_for(tool: str, args: dict, cloud_mode: bool) -> str:
         q = f"Move {path_desc('source')} to {dest_desc}?"
     elif tool == "close_app":
         q = f"Close {args.get('app_name', 'that app')}? Unsaved work there could be lost."
+    elif tool == "camera_privacy":
+        q = "Turn camera privacy off? The room camera will see and watch the room again."
     elif tool == "forget_memory":
         q = f"Forget everything I remembered about {args.get('name', 'that')}? That can't be undone."
     elif tool == "open_url":

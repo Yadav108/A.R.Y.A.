@@ -133,6 +133,26 @@ All local SQLite, path `ARYA_DB_PATH` (default `arya/memory/arya.db`):
     `tracking.py` (PID follow), gestures, `skills.py` (voice commands), `config.py` (`.env` + `vision.json`).
   - Scripts: `tools/vision_calibrate_ptz.py`, `vision_demo.py`, `vision_enroll_face.py`, `vision_models.py`.
   - Secrets: `TAPO_HOST`, `TAPO_USER`, `TAPO_PASSWORD` (camera account), `TAPO_CLOUD_PASSWORD` in `.env`.
+- **Registry tools (Ultron port, Phase 5).** Four thin tools in `arya/tools/registry/` let the model use the same
+  camera; they call `VisionService` (never pytapo directly) and answer with the skills' sentences
+  (`skills._error_text`) when the camera is off, offline, in privacy mode or not set up. Shared bits live in
+  `_camera.py`.
+  - `camera_look` (safe): one stream1 still, shown in the app (memory only), then answered with the user's
+    question by the local vision model (`VISION_DESCRIBE=ollama`) or by the cloud **after a yes**: the tool
+    parks a `screen_vision` request and raises `ConfirmationRequired`, which `_execute_tool` now passes through
+    instead of turning it into "Not allowed".
+  - `camera_move` (reversible): relative pan/tilt through `SafePTZ`; undo sends the opposite of what was really
+    sent after the soft limits.
+  - `camera_preset` (safe): go to a saved view; unknown names list the presets there are.
+  - `camera_privacy` (reversible): on/off with the same effects as the voice command; undo restores the
+    previous mode; turning it **off** always asks first (`policy.needs_confirmation`).
+  - All four are in `REMOTE_BLOCKED` (the phone can't use the camera, as the voice skills already say) and are
+    declared to the model only while a camera is set up: a tool file may give `TOOL["available"]`, a function the
+    registry asks each time it builds the declarations.
+  - The rule-based voice commands in `skills.py` still answer first for the phrases they know; the tools catch
+    the rest ("is the window open? check the camera").
+  - `tools/camera_check.py`: settings present, stream2 and stream1 open and give a frame, pan/tilt answers
+    (presets, privacy state), and with `--move` a 10° turn and back. Passwords are never printed.
 
 ## 6. What the Ultron port changes, phase by phase
 
@@ -144,7 +164,7 @@ Ultron reference: `../ultron-ref` (depth-1 clone, read only).
 | 2 Confirm + undo | `core/confirm.py`, `core/undo.py` | `arya/core/policy.py` already has a code-enforced gate: `ALWAYS_CONFIRM` (delete/move/close), taint-based confirmation after untrusted text, one pending action, 60 s TTL, spoken yes/no parsed by regex (`parse_yes_no`), never by the model. There is no undo stack. `delete_file` already recycles (Win32 `SHFileOperation`) | `policy.py` (danger tiers, 30 s TTL, "replaced the earlier request"), new `arya/core/undo.py`, confirm buttons in `arya/static/app.html` / `phone.html` and a websocket message, `undo_last` tool, `files.py` / `media.py` undo hooks, run confirmed actions on a worker |
 | 3 Wake word | `core/wake_word.py` (pretrained `hey_jarvis`) | **Done, more fully:** a custom-trained "Hey ARYA" + "Hey NJ" openWakeWord head, Whisper verification, conversation window, barge-in, push-to-talk | Little or nothing; at most a config switch to use a stock openWakeWord model, and a sleep timeout if 8 min is too long |
 | 4 Memory graph | `memory/cerebro_graph.py` | Vector memory + learned facts, no entity graph | new `arya/memory/graph.py` (tables in its own db or `arya.db`), tools `remember_fact` / `recall_memory` / `forget` (irreversible), prompt injection in `llm._system_prompt` next to `learning.recall` |
-| 5 Tapo C201 | none | **Done in PR #100** (stream, PTZ, presets, privacy, describe, offline handling) as rule-based voice skills | after #100 merges: thin registry tools `camera_look` / `camera_move` / `camera_preset` / `camera_privacy` over `arya/vision`, undo for move/privacy, a `scripts/camera_check.py` (or reuse `tools/vision_demo.py`) |
+| 5 Tapo C201 | none | **Done in PR #100** (stream, PTZ, presets, privacy, describe, offline handling) as rule-based voice skills | **Done:** thin registry tools `camera_look` / `camera_move` / `camera_preset` / `camera_privacy` over `arya/vision`, undo for move/privacy, `tools/camera_check.py` (next to the other camera scripts, instead of a new `scripts/` folder); see section 5 |
 | 6 Self-written tools | `actions/self_evolution.py` | none | only if approved |
 
 ### Things to decide before Phase 1

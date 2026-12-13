@@ -496,6 +496,7 @@ _TOOL_KEYWORDS = re.compile(
     r"wikipedia|look up|"
     r"take a note|save (?:a |this )?note|my notes|search notes|note this|remember this|"
     r"what do you (?:know|remember) about (?!me\b)|forget (?:about|everything about) (?!me\b)|"
+    r"\bcamera\b|"                                          # camera_* tools (declared only with a room camera)
     r"explain|describe|simply|technically|for (?:the |an )?exam|"
     r"formula|equation|"
     r"quiz me|test me|flashcards?|questions on|"
@@ -1005,6 +1006,8 @@ async def _execute_tool(tool_name: str, args: dict, confirmed: bool = False) -> 
     started = time.monotonic()
     try:
         result = await _dispatch_tool(tool_name, args)
+    except policy.ConfirmationRequired:
+        raise                                   # a tool that asks the user itself (camera_look: "send it to the cloud?")
     except policy.PolicyError as exc:
         print(f"Tool blocked ({tool_name}): {exc}")
         log_event("blocked", tool=tool_name, reason=str(exc)[:200])
