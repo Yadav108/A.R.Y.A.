@@ -173,8 +173,40 @@ def apply_moves(moves: list[tuple[str, str]], record: bool = True) -> tuple[int,
         _undo_file().parent.mkdir(parents=True, exist_ok=True)
         _undo_file().write_text(json.dumps({"ts": time.time(), "moves": undo}), encoding="utf-8")
         from arya.core.undo import push_undo                # "undo that" works too, not only "undo the tidy"
-        push_undo(f"tidy {Path(undo[0][1]).parent.name}", undo_tidy)
+        these = [list(m) for m in undo]                     # this entry reverses this tidy, even after another
+        push_undo(_tidy_label(these), lambda: _undo_from_stack(these))
     return done, undo
+
+
+def _tidy_label(moves: list) -> str:
+    return f"tidy {Path(moves[0][1]).parent.name}"
+
+
+def _reverse(moves: list) -> int:
+    moved, _ = apply_moves([tuple(m) for m in moves], record=False)
+    for _, src in moves:                                   # remove the type folders we made, if now empty
+        folder = Path(src).parent
+        for g, _ in TIDY_GROUPS + [("Other", set())]:
+            try:
+                (folder / g).rmdir()
+            except OSError:
+                pass
+    return moved
+
+
+def _moved_back(moved: int) -> str:
+    return f"I moved {moved} file{'s' if moved != 1 else ''} back where they were."
+
+
+def _undo_from_stack(moves: list) -> str:
+    """"Undo that" for one tidy. If it is also the one "undo the tidy" would reverse, that one is used up too."""
+    path = _undo_file()
+    try:
+        if path.exists() and json.loads(path.read_text(encoding="utf-8")).get("moves") == moves:
+            path.unlink()
+    except (OSError, ValueError):
+        pass
+    return _moved_back(_reverse(moves))
 
 
 def undo_tidy() -> str:
@@ -182,16 +214,12 @@ def undo_tidy() -> str:
     if not path.exists():
         return "There's no tidy-up to undo."
     data = json.loads(path.read_text(encoding="utf-8"))
-    moved, _ = apply_moves([tuple(m) for m in data["moves"]], record=False)
+    moved = _reverse(data["moves"])
     path.unlink()
-    for _, src in data["moves"]:                           # remove the type folders we made, if now empty
-        folder = Path(src).parent
-        for g, _ in TIDY_GROUPS + [("Other", set())]:
-            try:
-                (folder / g).rmdir()
-            except OSError:
-                pass
-    return f"Done, I moved {moved} file{'s' if moved != 1 else ''} back where they were."
+    if data["moves"]:                                      # "undo that" must not run this tidy's entry again
+        from arya.core import undo
+        undo.discard(_tidy_label(data["moves"]))
+    return "Done, " + _moved_back(moved)
 
 
 def describe_plan(folder_name: str, moves: list[tuple[str, str]]) -> str:

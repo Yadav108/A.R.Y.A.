@@ -77,6 +77,17 @@ def history() -> list[str]:
         return [e.label for e in reversed(_stack)]
 
 
+def discard(label: str) -> bool:
+    """Drop the newest entry with this label without running it (it was undone another way)."""
+    label = str(label)[:120]
+    with _lock:
+        for i in range(len(_stack) - 1, -1, -1):
+            if _stack[i].label == label:
+                del _stack[i]
+                return True
+    return False
+
+
 def clear() -> None:
     with _lock:
         _stack.clear()
@@ -97,6 +108,10 @@ async def undo_last() -> str:
             if inspect.isawaitable(detail):
                 detail = await detail
     except Exception as exc:
+        from arya.core.policy import ConfirmationRequired
+        if isinstance(exc, ConfirmationRequired):       # this undo needs a yes first (uncovering the camera)
+            log.info("undo of %s asks first", entry.label)
+            raise
         log.warning("undo of %s failed: %s", entry.label, exc)
         return f"I couldn't undo {entry.label}: {exc}"
     log.info("undone: %s", entry.label)

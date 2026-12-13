@@ -261,7 +261,17 @@ def run_isolated(path: Path, func: str, args: dict, timeout_s: float | None = No
     except Exception:                                    # psutil missing or the process already gone
         watch = None
     out: list[bytes] = []
-    reader = threading.Thread(target=lambda: out.append(proc.stdout.read(16_384)), daemon=True)
+
+    def drain() -> None:
+        # read to the end, so a long reply (non-ASCII text is \uXXXX-escaped, 6-12 bytes a character) never
+        # blocks the child on a full pipe; keep at most 1 MB
+        kept = 0
+        while chunk := proc.stdout.read(65_536):
+            if kept < 1_048_576:
+                out.append(chunk)
+                kept += len(chunk)
+
+    reader = threading.Thread(target=drain, daemon=True)
     reader.start()
     proc.stdin.write(request.encode("utf-8"))
     proc.stdin.close()
@@ -336,7 +346,10 @@ def propose(name: str, description: str, parameters, code: str, examples, reques
     description = " ".join((description or "").split())
     if not description:
         raise ForgeError("the tool needs a description")
-    if registry.get().has(name) and not (approved_dir() / f"{name}.py").exists():
+    if (approved_dir() / f"{name}.py").exists():   # replacing it would lose the approved version for good
+        raise ForgeError(f"I already have a tool called {name}. Say \"remove the {name} tool\" first if you want "
+                         "a new version")
+    if registry.get().has(name):
         raise ForgeError(f"there is already a built-in tool called {name}; pick another name")
     parameters = _normalise_parameters(parameters)
     if isinstance(examples, str):
@@ -515,6 +528,9 @@ async def write_tool(name: str, task: str, request: str = "") -> Proposal:
     if not task:
         raise ForgeError("say what the tool should do")
     description = task[0].upper() + task[1:] + "."
+    if (approved_dir() / f"{name}.py").exists():         # say so before the model spends time writing code
+        raise ForgeError(f"I already have a tool called {name}. Say \"remove the {name} tool\" first if you want "
+                         "a new version")
     feedback, last = "", ""
     for attempt in range(1, MAX_WRITES + 1):
         draft = parse_draft(name, await _ask_writer(name, task, feedback))
@@ -523,7 +539,7 @@ async def write_tool(name: str, task: str, request: str = "") -> Proposal:
                                            [draft.example], request)
         except ForgeError as exc:
             last = str(exc)
-            if "built-in tool" in last or "lower_snake_case" in last:
+            if "built-in tool" in last or "lower_snake_case" in last or "already have a tool" in last:
                 raise                                    # rewriting the code won't fix the name
             log.info("draft %d of %s failed: %s", attempt, name, last)
             feedback = (f"Your code:\n```python\n{draft.code}```\nwas tested with {json.dumps(draft.example)} and "
@@ -579,6 +595,8 @@ def install(name: str, expected_sha: str | None = None, push_undo: bool = True) 
         raise ForgeError(f"the tool {name} changed after you were asked, so I didn't add it")
     _verified(meta, path)
     target = approved_dir() / path.name
+    if target.exists():
+        raise ForgeError(f"I already have a tool called {name}, so I didn't replace it")
     meta["approved"] = time.strftime("%Y-%m-%dT%H:%M:%S")
     shutil.move(str(path), target)
     path.with_suffix(".json").unlink(missing_ok=True)
@@ -619,6 +637,8 @@ def restore(name: str) -> str:
 
     meta, path = _load_meta(_removed_dir(), name)
     _verified(meta, path)
+    if (approved_dir() / f"{name}.py").exists():
+        raise ForgeError(f"there's a newer tool called {name} now, so I left the old one out")
     for suffix in (".py", ".json"):
         shutil.move(str(path.with_suffix(suffix)), approved_dir() / f"{name}{suffix}")
     registry.get().add(_record(meta, approved_dir() / f"{name}.py"), replace=True)

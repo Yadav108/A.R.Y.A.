@@ -73,7 +73,8 @@ websocket.py:1396) and join the same pipeline. The phone (arya/server/phone.py) 
 - **Undo:** reversible tools call `arya/core/undo.push_undo(label, fn)` after they succeed. Delete restores
   from the Recycle Bin (reads its `$I` records), move moves back, the clipboard gets its old text, a saved
   note is deleted, volume/mute/pause are reversed, and cancelled timers or reminders restart with the time
-  they had left. A tidy-up is reversed too. The last 20 entries are kept in memory (`ARYA_UNDO_DEPTH`).
+  they had left. A tidy-up is reversed too (each entry carries its own moves, so an older tidy can still be
+  undone; "undo the tidy" uses its entry up). The note's vector goes with the note. The last 20 entries are kept in memory (`ARYA_UNDO_DEPTH`).
   "Undo that" is an instant route in `_turn_pipeline` (no model). The `undo_last` tool covers longer
   phrasings. It is blocked from the phone, like the file tools.
 - Some tool selection happens without the model: `_keyword_needs_tool` and the routing eval
@@ -147,7 +148,9 @@ All local SQLite, path `ARYA_DB_PATH` (default `arya/memory/arya.db`):
     sent after the soft limits.
   - `camera_preset` (safe): go to a saved view; unknown names list the presets there are.
   - `camera_privacy` (reversible): on/off with the same effects as the voice command; undo restores the
-    previous mode; turning it **off** always asks first (`policy.needs_confirmation`).
+    previous mode; turning it **off** always asks first (`policy.needs_confirmation`, with the same `privacy_on`
+    parser as the tool), and so does undoing "privacy on": its undo parks the question and `undo_last` passes
+    `ConfirmationRequired` through.
   - All four are in `REMOTE_BLOCKED` (the phone can't use the camera, as the voice skills already say) and are
     declared to the model only while a camera is set up: a tool file may give `TOOL["available"]`, a function the
     registry asks each time it builds the declarations.
@@ -194,7 +197,9 @@ Ultron reference: `../ultron-ref` (depth-1 clone, read only).
 5. **Approval.** The code is shown in the app (new `code` visual type) and ARYA asks, giving one test result so a
    wrong formula is visible. Only the user's yes (`policy.offer(..., run=...)`, the Phase 2 slot) moves it to
    `<data>/tools/approved/` and registers it (`ToolRegistry.add`) as a safe tool; "undo that" removes it.
-   `remove_tool` moves it to `_removed/` (undo brings it back). Built-in tools can't be replaced or removed.
+   `remove_tool` moves it to `_removed/` (undo brings it back). Built-in tools can't be replaced or removed, and an approved tool isn't replaced by a new one with the same
+   name (remove it first), so undo never loses a version. A yes from the phone is refused for offers that carry
+   their own `run`, like this one, just as `_execute_tool` refuses blocked tools from the phone.
 6. **Running.** Every call runs out of process the same way, after checking the file still has the approved
    SHA-256 and still passes the checks; startup loads approved tools the same way (`registry.get()` ->
    `load_approved`). In offline mode a message that names what one of these tools does offers tools

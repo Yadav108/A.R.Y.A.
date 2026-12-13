@@ -326,5 +326,54 @@ def test_saved_note_can_be_unsaved(monkeypatch):
     assert "undo test note xyz" in before and after.startswith("No notes matching")
 
 
+def _note_vectors(note_id):
+    from arya.memory import database as db
+    with db._get_connection() as conn:
+        return conn.execute("SELECT COUNT(*) FROM memory_vectors WHERE source_kind = 'note' AND source_id = ?",
+                            (note_id,)).fetchone()[0]
+
+
+def test_unsaving_a_note_forgets_its_vector(monkeypatch):
+    # semantic memory must not keep quoting a note "undo that" removed (review of #105)
+    import numpy as np
+    from arya.core import embedder
+    from arya.tools import notes
+
+    async def fake_embed(text):
+        return np.ones(384, np.float32) / np.sqrt(384)
+    monkeypatch.setattr(embedder, "embed", fake_embed)
+    ids = []
+
+    async def go():
+        await notes.save_note("vector undo note", on_saved=ids.append)
+        for _ in range(5):
+            await asyncio.sleep(0)                              # let the background embed finish
+        stored = _note_vectors(ids[0])
+        return stored, await notes.delete_note(ids[0])        # what the save_note undo calls
+    stored, deleted = asyncio.run(go())
+    assert stored == 1 and deleted == f"Note {ids[0]} deleted." and _note_vectors(ids[0]) == 0
+    # undone while still being embedded: the vector written afterwards is dropped again
+    asyncio.run(notes._embed_and_store_note(ids[0], "vector undo note", "general"))
+    assert _note_vectors(ids[0]) == 0
+
+
+def test_undo_of_a_note_that_is_already_gone(monkeypatch):
+    from arya.tools import notes
+    monkeypatch.setattr(notes, "_embed_and_store_note", lambda *a: asyncio.sleep(0))
+
+    async def go():
+        await llm._dispatch_tool("save_note", {"content": "gone already note"})
+        await notes.delete_note(int(await _last_note_id()))
+        return await undo.undo_last()
+    undo.clear()
+    assert asyncio.run(go()).endswith("The note was already gone.")
+
+
+async def _last_note_id():
+    from arya.tools import notes
+    with notes._get_connection() as conn:
+        return conn.execute("SELECT MAX(id) FROM research_notes").fetchone()[0]
+
+
 def test_undo_is_blocked_from_the_phone():
     assert "undo_last" in policy.REMOTE_BLOCKED

@@ -47,12 +47,20 @@ async def _embed_and_store_note(note_id: int, content: str, tag: str) -> None:
     """Runs in the background after save_note returns."""
     try:
         from arya.core.embedder import embed
-        from arya.memory.database import save_memory_vector
+        from arya.memory.database import delete_memory_vectors, save_memory_vector
         labelled = f"[note:{tag}]: {content}"
         vec = await embed(labelled)
         save_memory_vector("note", note_id, labelled, vec)
+        if not _note_exists(note_id):           # undone while it was being embedded
+            delete_memory_vectors("note", note_id)
     except Exception as exc:
         print(f"Embedder: failed to store note vector (id={note_id}): {exc}")
+
+
+def _note_exists(note_id: int) -> bool:
+    with _DB_LOCK:
+        with _get_connection() as conn:
+            return conn.execute("SELECT 1 FROM research_notes WHERE id = ?", (note_id,)).fetchone() is not None
 
 
 # ── CRUD ─────────────────────────────────────────────────────────────────────
@@ -122,6 +130,11 @@ async def delete_note(note_id: int) -> str:
                 conn.commit()
     except sqlite3.Error as exc:
         raise RuntimeError(f"Failed to delete note: {exc}") from exc
+    try:                                        # and its vector, or semantic memory keeps quoting it
+        from arya.memory.database import delete_memory_vectors
+        delete_memory_vectors("note", note_id)
+    except Exception as exc:
+        print(f"Notes: couldn't forget the vector of note {note_id}: {exc}")
 
     if cursor.rowcount == 0:
         return "Note not found."

@@ -1,11 +1,6 @@
+from arya.core.policy import privacy_on as _on      # one parser for the gate and the tool
 from arya.core.undo import push_undo
 from arya.tools.registry import _camera
-
-
-def _on(value) -> bool:
-    if isinstance(value, bool):
-        return value
-    return str(value).strip().lower() in {"on", "true", "1", "yes", "enable", "enabled", "cover"}
 
 
 async def camera_privacy(args: dict) -> str:
@@ -23,8 +18,12 @@ async def camera_privacy(args: dict) -> str:
     log_event("camera_privacy", on=on, lens=lens, by="tool")
     if was is not None and was != on:
         async def back() -> str:
+            if not was:                 # undoing "privacy on" uncovers the lens: that still needs the user's yes
+                from arya.core import policy
+                raise policy.ConfirmationRequired(policy.offer(
+                    "camera_privacy", {"on": False}, policy.question_for("camera_privacy", {"on": False}, False)))
             await _camera.run(vision.set_privacy, was)
-            return "Camera privacy is " + ("on again." if was else "off again.")
+            return "Camera privacy is on again."
         push_undo("turn camera privacy " + ("on" if on else "off"), back)
     if on:
         return ("Camera privacy on: the lens is covered and I've stopped watching." if lens else

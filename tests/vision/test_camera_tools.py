@@ -113,8 +113,36 @@ def test_privacy_on_then_undo(svc):
     assert reply == "Camera privacy on: the lens is covered and I've stopped watching."
     assert svc.fake.privacy is True and svc.cam.paused
     assert undo.peek() == "turn camera privacy on"
-    assert "off again" in asyncio.run(undo.undo_last())
+    # undoing it uncovers the lens, so it asks like any other "privacy off" (review of #105)
+    with pytest.raises(policy.ConfirmationRequired) as ask:
+        asyncio.run(undo.undo_last())
+    assert "privacy off" in ask.value.question
+    assert svc.fake.privacy is True and svc.cam.paused          # nothing changed before the yes
+    pending = policy.take_pending()
+    assert pending.tool == "camera_privacy" and pending.args == {"on": False} and pending.run is None
+    assert "lens is uncovered" in call("camera_privacy", pending.args)   # what the yes runs (_execute_tool)
     assert svc.fake.privacy is False and not svc.cam.paused
+
+
+def test_privacy_off_then_undo_covers_again_without_asking(svc):
+    svc.set_privacy(True)
+    call("camera_privacy", {"on": False})
+    assert svc.fake.privacy is False
+    assert "on again" in asyncio.run(undo.undo_last())
+    assert svc.fake.privacy is True and svc.cam.paused
+
+
+def test_undo_that_route_says_the_question(svc, monkeypatch):
+    from arya.core import llm
+    monkeypatch.setattr(llm, "save_message", lambda *a, **k: None)
+    call("camera_privacy", {"on": True})
+
+    async def run():
+        return [s async for s in llm._turn_pipeline("undo that")]
+
+    said = " ".join(asyncio.run(run()))
+    assert "privacy off" in said and svc.fake.privacy is True
+    policy.cancel_pending()
 
 
 def test_privacy_already_on_leaves_nothing_to_undo(svc):
@@ -128,6 +156,11 @@ def test_uncovering_asks_first_covering_does_not():
     assert policy.needs_confirmation("camera_privacy", {"on": "false"}, cloud_mode=False)
     assert not policy.needs_confirmation("camera_privacy", {"on": True}, cloud_mode=False)
     assert not policy.needs_confirmation("camera_move", {"direction": "left"}, cloud_mode=False)
+    # anything the tool reads as "off" asks too: gate and tool use one parser (review of #105)
+    for off in ("disable", "disabled", "uncover", "uncovered", "", "maybe", None):
+        assert policy.needs_confirmation("camera_privacy", {"on": off}, cloud_mode=False), off
+    for on in ("on", "true", "1", "yes", "enable", "Cover"):
+        assert not policy.needs_confirmation("camera_privacy", {"on": on}, cloud_mode=False), on
     assert "privacy off" in policy.question_for("camera_privacy", {"on": False}, False)
 
 

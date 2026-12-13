@@ -361,7 +361,7 @@ while nobody is enrolled.
 Anything else about the camera ("is the window open? check the camera", "turn the camera a little left") goes to
 the model, which has the camera tools (see [Tools, asking first and undo](#tools-asking-first-and-undo)).
 "Undo that" turns the camera back or restores privacy mode. Turning privacy off by any route other than the
-voice command asks first.
+voice command asks first, including "undo that" after privacy was switched on.
 
 From the phone only "camera status", "who's there?" and "camera privacy on" work; everything else is refused.
 While the room camera is off, "what do you see?" and "look at me" go to the laptop webcam as before.

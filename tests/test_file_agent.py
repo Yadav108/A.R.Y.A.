@@ -104,6 +104,31 @@ def test_tidy_asks_first_then_sorts_and_undoes(home, monkeypatch):
                                                            "notes.txt", "big_movie.mkv.crdownload"])
 
 
+def test_undo_that_reverses_each_tidy_once(home):
+    # each "undo that" entry carries its own moves; "undo the tidy" uses that entry up (review of #105)
+    from arya.core import undo
+    undo.clear()
+    dl, desk = home["dl"], home["desk"]
+    _touch(desk, "old_report.pdf", 3 * DAY)
+    F.apply_moves(F.tidy_plan(dl, NOW))
+    F.apply_moves(F.tidy_plan(desk, NOW))                 # a second tidy replaces the "undo the tidy" file
+    assert undo.history() == ["tidy Desktop", "tidy Downloads"]
+    assert F.undo_tidy() == "Done, I moved 1 file back where they were."
+    assert (desk / "old_report.pdf").exists() and undo.history() == ["tidy Downloads"]
+    said = asyncio.run(undo.undo_last())                  # the earlier tidy, from its own entry
+    assert said == "Undone: tidy Downloads. I moved 5 files back where they were."
+    assert (dl / "setup.exe").exists() and not (dl / "Installers").exists()
+    assert not undo.can_undo() and F.undo_tidy() == "There's no tidy-up to undo."
+
+
+def test_undo_that_uses_up_undo_the_tidy(home):
+    from arya.core import undo
+    undo.clear()
+    F.apply_moves(F.tidy_plan(home["dl"], NOW))
+    assert asyncio.run(undo.undo_last()).endswith("I moved 5 files back where they were.")
+    assert F.undo_tidy() == "There's no tidy-up to undo."
+
+
 def test_tidy_no_keeps_everything(home, monkeypatch):
     monkeypatch.setattr(time, "time", lambda: NOW)
     _say("organise my downloads")

@@ -152,6 +152,13 @@ def test_timeout_kills_it(tmp_path):
         F.run_isolated(path, "t_loop", {}, timeout_s=2)
 
 
+@pytest.mark.parametrize("char", ["é", "\U0001F600"])
+def test_long_non_ascii_answer_comes_back_whole(tmp_path, char):
+    # 3000 characters escaped as \\uXXXX are 18-36 KB, more than one pipe read (review of #105)
+    path = write(tmp_path, "t_long", f"def t_long(a):\n    return {char!r} * 3000\n")
+    assert F.run_isolated(path, "t_long", {}) == char * 3000
+
+
 def test_errors_come_back_as_text(tmp_path):
     path = write(tmp_path, "t_err", "def t_err(a):\n    return 1 / 0\n")
     with pytest.raises(F.ForgeError, match="ZeroDivisionError"):
@@ -225,6 +232,44 @@ def test_remove_and_undo_brings_it_back(forge):
     assert call("shoe_size_eu", {"uk": 9}) == "EU 42.5"
     assert "isn't one of the tools I wrote" in call("remove_tool", {"name": "get_weather"})
     assert registry.get().has("get_weather")
+
+
+def test_an_approved_name_is_not_replaced(forge, monkeypatch):
+    # proposing the same name again would overwrite the approved file, and undo would then lose both (review)
+    propose_and_accept()
+    writer = Writer(writer_reply(GOOD.replace("33.5", "30"), {"uk": "number"}, {"uk": 9}))
+    monkeypatch.setattr(F, "_ask_writer", writer)
+    reply = call("propose_tool", {"name": "shoe_size_eu", "task": "convert a UK shoe size to EU"})
+    assert "already have a tool called shoe_size_eu" in reply and not writer.asked and not policy.has_pending()
+    with pytest.raises(F.ForgeError, match="already have a tool"):
+        F.propose("shoe_size_eu", "x", PARAMS, GOOD, [{"uk": 9}])
+    assert call("shoe_size_eu", {"uk": 9}) == "EU 42.5"
+
+
+def test_removed_tool_is_not_restored_over_a_newer_one(forge):
+    propose_and_accept()
+    F.remove("shoe_size_eu", push_undo=False)
+    propose_and_accept()                                  # a new version under the same name
+    with pytest.raises(F.ForgeError, match="newer tool"):
+        F.restore("shoe_size_eu")
+    assert (forge / "tools" / "approved" / "shoe_size_eu.py").exists()
+
+
+def test_a_yes_from_the_phone_does_not_add_a_tool(forge, monkeypatch):
+    from arya.core import llm
+    monkeypatch.setattr(llm, "save_message", lambda *a, **k: None)
+    with pytest.raises(policy.ConfirmationRequired):
+        call("propose_tool", {"name": "shoe_size_eu", "task": "convert a UK shoe size to EU"})
+    token = policy.remote_turn.set(True)
+    try:
+        async def run():
+            return [s async for s in llm._turn_pipeline("yes")]
+        said = " ".join(asyncio.run(run()))
+    finally:
+        policy.remote_turn.reset(token)
+    assert "at the laptop" in said
+    assert not registry.get().has("shoe_size_eu") and not policy.has_pending()
+    assert not (forge / "tools" / "approved" / "shoe_size_eu.py").exists()
 
 
 def test_a_changed_file_is_not_run(forge):

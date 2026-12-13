@@ -153,6 +153,14 @@ def blocked_remotely(tool: str) -> bool:
     return remote_turn.get() and tool in REMOTE_BLOCKED
 
 
+def privacy_on(value) -> bool:
+    """camera_privacy's `on` argument. Only a clear "on" counts; anything else means uncovering the camera, so the
+    gate (needs_confirmation) and the tool must read it the same way."""
+    if isinstance(value, bool):
+        return value
+    return str(value).strip().lower() in {"on", "true", "1", "yes", "enable", "enabled", "cover"}
+
+
 # From the phone log (2026-11-16 18:50): "Close the window" made the model guess close_app('Spotify'), which was
 # then blocked. Requests that can only end blocked get a clear answer at once instead.
 _REMOTE_REFUSALS = [
@@ -237,7 +245,7 @@ def needs_confirmation(tool: str, args: dict, cloud_mode: bool) -> bool:
     # file name is too easy to miss, so they ask first as well (the user's choice, Ultron port Phase 2).
     if tool in ALWAYS_CONFIRM or _irreversible(tool):
         return True
-    if tool == "camera_privacy" and str(args.get("on", True)).strip().lower() in {"false", "0", "off", "no"}:
+    if tool == "camera_privacy" and not privacy_on(args.get("on", True)):
         return True                     # uncovering the room camera is never the model's call alone
     if tool in SIDE_EFFECTS and _state.tainted:
         return True

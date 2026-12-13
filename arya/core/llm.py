@@ -2063,6 +2063,14 @@ async def _turn_pipeline(message: str):
         pending = None
     if pending is not None:
         answer = policy.parse_yes_no(message)
+        if answer is True and pending.run is not None and policy.blocked_remotely(pending.tool):
+            # an offer with its own run (adding a tool ARYA wrote) skips _execute_tool's phone check
+            log_event("confirmation_blocked_remote", tool=pending.tool)
+            reply = "That one needs a yes at the laptop, so I haven't done it."
+            save_message("user", message)
+            save_message("assistant", reply)
+            yield reply
+            return
         if answer is True:
             log_event("confirmation_approved", tool=pending.tool)
             print(f"Confirmed: {pending.tool} {pending.args}")
@@ -2572,9 +2580,13 @@ async def _turn_pipeline(message: str):
         return
 
     if quick_undo_command(message):
+        from arya.core.policy import ConfirmationRequired
         print("Instant command: undo_last")
         _route_taken["name"] = "undo"
-        result = await _execute_tool("undo_last", {})
+        try:
+            result = await _execute_tool("undo_last", {})
+        except ConfirmationRequired as ask:              # e.g. undoing "camera privacy on" asks first
+            result = ask.question
         save_message("user", message)
         save_message("assistant", result)
         yield result

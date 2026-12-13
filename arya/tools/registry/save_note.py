@@ -9,8 +9,8 @@ async def save_note(args: dict) -> str:
 
     def saved(note_id: int) -> None:
         async def remove() -> str:
-            await notes.delete_note(note_id)
-            return "The note is gone."
+            result = await notes.delete_note(note_id)
+            return "The note was already gone." if result == "Note not found." else "The note is gone."
         push_undo(f"save the note \"{content[:40]}\"", remove)
 
     return await notes.save_note(content=content, tag=tag, on_saved=saved)

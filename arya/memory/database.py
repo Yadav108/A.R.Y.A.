@@ -154,6 +154,16 @@ def save_memory_vector(
     _prune_memory_vectors()
 
 
+def delete_memory_vectors(source_kind: str, source_id: int) -> int:
+    """Forget the vectors of one message or note (e.g. a saved note that was undone). Returns how many."""
+    with _DB_LOCK:
+        with _get_connection() as conn:
+            cur = conn.execute("DELETE FROM memory_vectors WHERE source_kind = ? AND source_id = ?",
+                               (source_kind, source_id))
+            conn.commit()
+            return cur.rowcount
+
+
 def _prune_memory_vectors() -> None:
     """Delete the oldest rows when count exceeds _MAX_MEMORY_ROWS."""
     with _DB_LOCK:
