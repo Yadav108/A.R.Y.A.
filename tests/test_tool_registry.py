@@ -154,7 +154,7 @@ def test_arya_tools_all_load_in_the_old_order():
     names = reg.names()
     assert names[:len(registry.ORDER)] == registry.ORDER  # the original tools keep their order; new ones follow
     assert "undo_last" in names[len(registry.ORDER):]
-    assert reg.with_danger("irreversible") == {"close_app"}
+    assert reg.with_danger("irreversible") == {"close_app", "forget_memory"}
     for decl in reg.declarations():
         assert decl["type"] == "function" and decl["function"]["parameters"]["type"] == "object"
 

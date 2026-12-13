@@ -495,6 +495,7 @@ _TOOL_KEYWORDS = re.compile(
     r"calculate|percent|convert|"
     r"wikipedia|look up|"
     r"take a note|save (?:a |this )?note|my notes|search notes|note this|remember this|"
+    r"what do you (?:know|remember) about (?!me\b)|forget (?:about|everything about) (?!me\b)|"
     r"explain|describe|simply|technically|for (?:the |an )?exam|"
     r"formula|equation|"
     r"quiz me|test me|flashcards?|questions on|"
@@ -582,6 +583,7 @@ async def _get_semantic_context(message: str, exclude: set[str]) -> str:
     SYSTEM_PROMPT — or an empty string when nothing relevant is found.
     """
     learned = ""
+    vec = None
     if not _groq_allowed():                     # what ARYA learned about you never goes to the cloud
         try:
             from arya.memory import learning
@@ -593,9 +595,16 @@ async def _get_semantic_context(message: str, exclude: set[str]) -> str:
             learned += await asyncio.to_thread(lessons.prompt_block, message)
         except Exception as exc:
             print(f"Lessons skipped: {type(exc).__name__}: {exc}")
+        try:                                    # people/places/projects (arya/memory/graph.py): top 3, clear matches only
+            from arya.core.embedder import embed
+            from arya.memory import graph
+            vec = await embed(message)
+            learned += await asyncio.to_thread(graph.prompt_block, message, vec)
+        except Exception as exc:
+            print(f"Memory graph skipped: {type(exc).__name__}: {exc}")
     try:
         from arya.core.embedder import embed
-        vec = await embed(message)
+        vec = vec if vec is not None else await embed(message)
         hits = semantic_search(vec, top_k=3, exclude_content=exclude)
         if not hits:
             return learned

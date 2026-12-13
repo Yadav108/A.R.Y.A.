@@ -106,8 +106,18 @@ All local SQLite, path `ARYA_DB_PATH` (default `arya/memory/arya.db`):
 - `arya/memory/profile.py`: the user profile block in the system prompt.
 - Other stores: `bandits.db` (answer-length bandits), notes/tasks/alarms, the knowledge library index,
   audit log (`arya/core/audit.py`). Logs and private data live in `%LOCALAPPDATA%\ARYA`.
-- The embedder (`arya/core/embedder.py`, MiniLM on CPU) is **already loaded at startup**, so a new memory
-  graph can use real sentence embeddings at no extra download or RAM.
+- The embedder (`arya/core/embedder.py`, MiniLM on CPU) is **already loaded at startup**, so the memory
+  graph uses real sentence embeddings at no extra download or RAM.
+- `arya/memory/graph.py` (Phase 4): people, places, projects and things, and how they connect. It is stored
+  in `graph.db` next to `arya.db` (SQLite, WAL), with tables `nodes`, `edges` and `embeddings` (384 ×
+  float32 BLOB plus the model name; rows from another model are re-embedded on the next recall). The API is
+  `remember`, `link`, `recall(query, top_k, depth)` and `forget`. Tools: `remember_fact` (reversible: "undo
+  that"), `recall_memory` (asks first in cloud mode) and `forget_memory` (irreversible, so it asks first).
+  Each turn in local mode, `_get_semantic_context` adds up to 3 nodes scoring at least
+  `ARYA_GRAPH_MIN_SCORE` (0.45), with their links, to the prompt. It never goes to the cloud.
+  - Overlap: `profile.py` still catches "remember that …" sentences by rule, and `learning.py` still learns
+    from conversations. The graph is filled only by `remember_fact`. Feeding the profile's people and
+    projects into the graph is a possible follow-up.
 
 ## 5. Camera code
 

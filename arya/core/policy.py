@@ -136,7 +136,7 @@ UNTRUSTED_OUTPUT = {"get_clipboard", "search_wikipedia", "run_command", "file_se
 SIDE_EFFECTS = {"open_url", "run_command", "set_clipboard", "open_app", "save_note"}
 # Private data that would be sent to Groq in cloud mode.
 PRIVATE_READS = {"get_clipboard", "read_text_file", "list_folder", "file_search", "run_command",
-                 "get_notes", "search_notes"}
+                 "get_notes", "search_notes", "recall_memory"}
 
 # Requests typed on the phone (arya/server/phone.py) travel over Wi-Fi without HTTPS, so they never touch
 # files, the clipboard or commands, and never delete / move / close anything — even after a "yes".
@@ -244,6 +244,7 @@ _TAINT_SOURCE = {
     "get_clipboard": "your clipboard", "search_wikipedia": "Wikipedia", "run_command": "a command's output",
     "file_search": "file names", "list_folder": "a folder listing", "read_text_file": "a file",
     "get_notes": "your notes", "search_notes": "your notes",
+    "recall_memory": "what you told me about people and projects",
 }
 
 
@@ -267,6 +268,8 @@ def question_for(tool: str, args: dict, cloud_mode: bool) -> str:
         q = f"Move {path_desc('source')} to {dest_desc}?"
     elif tool == "close_app":
         q = f"Close {args.get('app_name', 'that app')}? Unsaved work there could be lost."
+    elif tool == "forget_memory":
+        q = f"Forget everything I remembered about {args.get('name', 'that')}? That can't be undone."
     elif tool == "open_url":
         q = f"Open {args.get('url', 'that link')}?"
     elif tool == "run_command":
