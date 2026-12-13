@@ -143,7 +143,9 @@ PRIVATE_READS = {"get_clipboard", "read_text_file", "list_folder", "file_search"
 REMOTE_BLOCKED = ALWAYS_CONFIRM | {"run_command", "get_clipboard", "set_clipboard", "read_text_file",
                                    "list_folder", "file_search", "undo_last",
                                    # the room camera is moved and used only at the laptop (as arya/vision/skills.py)
-                                   "camera_look", "camera_move", "camera_preset", "camera_privacy"}
+                                   "camera_look", "camera_move", "camera_preset", "camera_privacy",
+                                   # tools ARYA writes are read and approved at the laptop
+                                   "propose_tool", "remove_tool"}
 remote_turn: ContextVar[bool] = ContextVar("remote_turn", default=False)
 
 
@@ -302,10 +304,10 @@ def request_confirmation(tool: str, args: dict, cloud_mode: bool, run=None) -> s
     return confirm.request(tool, "", question, run, args=args, request_text=_state.request)
 
 
-def offer(action: str, args: dict, question: str) -> str:
+def offer(action: str, args: dict, question: str, run=None, title: str = "") -> str:
     """Ask a yes/no question that isn't a tool call (e.g. "ask the cloud?"); the answer comes back via
     take_pending() like a tool confirmation, and the app shows the Yes/No buttons."""
-    return confirm.request(action, "", question, None, args=args, request_text=_state.request)
+    return confirm.request(action, title, question, run, args=args, request_text=_state.request)
 
 
 def asked_recently(window_s: float = 600.0) -> bool:

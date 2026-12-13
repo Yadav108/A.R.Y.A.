@@ -165,7 +165,45 @@ Ultron reference: `../ultron-ref` (depth-1 clone, read only).
 | 3 Wake word | `core/wake_word.py` (pretrained `hey_jarvis`) | **Done, more fully:** a custom-trained "Hey ARYA" + "Hey NJ" openWakeWord head, Whisper verification, conversation window, barge-in, push-to-talk | Little or nothing; at most a config switch to use a stock openWakeWord model, and a sleep timeout if 8 min is too long |
 | 4 Memory graph | `memory/cerebro_graph.py` | Vector memory + learned facts, no entity graph | new `arya/memory/graph.py` (tables in its own db or `arya.db`), tools `remember_fact` / `recall_memory` / `forget` (irreversible), prompt injection in `llm._system_prompt` next to `learning.recall` |
 | 5 Tapo C201 | none | **Done in PR #100** (stream, PTZ, presets, privacy, describe, offline handling) as rule-based voice skills | **Done:** thin registry tools `camera_look` / `camera_move` / `camera_preset` / `camera_privacy` over `arya/vision`, undo for move/privacy, `tools/camera_check.py` (next to the other camera scripts, instead of a new `scripts/` folder); see section 5 |
-| 6 Self-written tools | `actions/self_evolution.py` | none | only if approved |
+| 6 Self-written tools | `actions/self_evolution.py` | none | **Done** (approved by the user), off unless `ARYA_SELF_TOOLS=1`: see "Tools ARYA writes" below |
+
+### Tools ARYA writes (Phase 6)
+
+`arya/core/tool_forge.py`, with `propose_tool` / `list_my_tools` / `remove_tool` in the registry; all off unless
+`ARYA_SELF_TOOLS=1`.
+
+1. **Asking.** "Make yourself a tool that converts UK shoe sizes to EU" goes straight to `propose_tool`
+   (`llm.quick_tool_request`, an instant route like "undo that"), because qwen2.5:3b often can't produce that
+   tool call: measured, it returned nothing Ollama could parse. The model can still call `propose_tool`
+   itself (name + task only).
+2. **Writing.** The code is asked for as plain text (`write_tool`, few-shot prompt) from the model of the current
+   mode: local offline, cloud only in cloud mode. Ultron's version has the model put the whole module into the
+   tool call's JSON; a 3B can't do that. The reply is parsed leniently (`parse_draft`): inputs are read from how
+   the code uses `args`, missing examples get realistic values by input name.
+3. **Checks** (`check_code`, on the syntax tree): `def <name>(args) -> str`; imports only from
+   `ALLOWED_MODULES` (maths, dates, text, collections; no `typing`, whose `get_type_hints` evaluates text); no
+   names or attributes starting with `_`, no `eval`/`exec`/`open`/`getattr`/`type`/`.format` and the
+   frame/code attributes; no text containing `__`; no module reached through an allowed one unless it's allowed
+   too; nothing runs at import except definitions. A failed check or test goes back to the writer once.
+4. **Testing** in `<data>/tools/_pending/`: each example runs in a new `python -I -S` process
+   (`_forge_runner.py`, standalone): builtins without the banned names, an `__import__` that only admits the
+   allowed modules, a timeout (`ARYA_SELF_TOOLS_TIMEOUT_S`, 10 s) and a memory cap (`ARYA_SELF_TOOLS_MEM_MB`,
+   256: psutil watches it on Windows, `resource` limits on Linux), print() swallowed, ~4 KB answer cap.
+5. **Approval.** The code is shown in the app (new `code` visual type) and ARYA asks, giving one test result so a
+   wrong formula is visible. Only the user's yes (`policy.offer(..., run=...)`, the Phase 2 slot) moves it to
+   `<data>/tools/approved/` and registers it (`ToolRegistry.add`) as a safe tool; "undo that" removes it.
+   `remove_tool` moves it to `_removed/` (undo brings it back). Built-in tools can't be replaced or removed.
+6. **Running.** Every call runs out of process the same way, after checking the file still has the approved
+   SHA-256 and still passes the checks; startup loads approved tools the same way (`registry.get()` ->
+   `load_approved`). In offline mode a message that names what one of these tools does offers tools
+   (`mentions_own_tool`).
+7. **Logging.** `self_tool_proposed` / `_refused` / `_approved` / `_removed` / `_restored` in the action log,
+   and "SelfTools:" lines in arya.log.
+
+`<data>` is `ARYA_DATA_DIR` or `%LOCALAPPDATA%\ARYA`, never the git checkout. Propose/remove are blocked from the
+phone. Honest limits: a syntax-tree check is not a proof of safety (hence the separate process and the yes);
+and with qwen2.5:3b the code is often wrong (shoe sizes came out as "-4" in testing), and the model sometimes
+answers from its own head instead of calling the new tool. Cloud mode writes better code.
 
 ### Things to decide before Phase 1
 

@@ -39,6 +39,7 @@ _ROUTES = [
     (re.compile(r"^Instant (?:diagram|plot): "), lambda m: "plot / diagram"),
     (re.compile(r"^Instant command: media_control"), lambda m: "media keys"),
     (re.compile(r"^Instant command: undo_last"), lambda m: "undo"),
+    (re.compile(r"^Instant command: propose_tool"), lambda m: "own tool"),
     (re.compile(r"^Instant command: "), lambda m: "system status"),
     (re.compile(r"^Offering cloud vision"), lambda m: "handwriting (cloud offer)"),
     (re.compile(r"^Offering the cloud"), lambda m: "cloud offer"),

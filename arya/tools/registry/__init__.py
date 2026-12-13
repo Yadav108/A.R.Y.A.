@@ -7,6 +7,7 @@ startup imports nothing heavy.
 """
 from __future__ import annotations
 
+import threading
 from pathlib import Path
 
 from arya.core.tool_registry import ToolRegistry, cached
@@ -22,6 +23,21 @@ ORDER = [
 ]
 
 
+_forged: set[int] = set()
+_forge_lock = threading.Lock()
+
+
 def get() -> ToolRegistry:
-    """ARYA's tool registry (discovered on first use, then cached)."""
-    return cached(Path(__file__).parent, ORDER, package=__name__)
+    """ARYA's tool registry (discovered on first use, then cached), plus the tools ARYA wrote itself and the
+    user approved (arya/core/tool_forge.py; only with ARYA_SELF_TOOLS=1)."""
+    reg = cached(Path(__file__).parent, ORDER, package=__name__)
+    if id(reg) not in _forged:
+        with _forge_lock:
+            if id(reg) not in _forged:
+                _forged.add(id(reg))
+                try:
+                    from arya.core import tool_forge
+                    tool_forge.load_approved(reg)
+                except Exception as exc:                 # never let generated tools stop ARYA starting
+                    print(f"SelfTools: could not load the tools I wrote: {exc}")
+    return reg

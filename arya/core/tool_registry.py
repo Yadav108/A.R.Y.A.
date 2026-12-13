@@ -172,7 +172,19 @@ class ToolRegistry:
 
     def declarations(self) -> list[dict]:
         """What the model sees: every tool whose `available` check passes (asked fresh each time)."""
-        return [r.declaration() for r in self._records.values() if r.is_available()]
+        return [r.declaration() for r in list(self._records.values()) if r.is_available()]
+
+    def add(self, record: ToolRecord, replace: bool = False) -> None:
+        """Register a tool at run time (tools ARYA wrote, arya/core/tool_forge.py)."""
+        if record.name in self._records and not replace:
+            raise ValueError(f"the name {record.name!r} is already used")
+        self._records = {**self._records, record.name: record}      # new dict: readers never see it change
+
+    def remove(self, name: str) -> bool:
+        if name not in self._records:
+            return False
+        self._records = {k: v for k, v in self._records.items() if k != name}
+        return True
 
     def has(self, name: str) -> bool:
         return name in self._records

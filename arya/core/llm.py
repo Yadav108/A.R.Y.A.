@@ -497,6 +497,8 @@ _TOOL_KEYWORDS = re.compile(
     r"take a note|save (?:a |this )?note|my notes|search notes|note this|remember this|"
     r"what do you (?:know|remember) about (?!me\b)|forget (?:about|everything about) (?!me\b)|"
     r"\bcamera\b|"                                          # camera_* tools (declared only with a room camera)
+    r"\b(?:make|write|build|create|teach|add)\b.{0,40}\b(?:tool|skill)s?\b|\b(?:your|my) own tools?\b|"
+    r"\bremove (?:the |your |that )?(?:\w+ )?tool\b|"     # tools ARYA writes (only with ARYA_SELF_TOOLS=1)
     r"explain|describe|simply|technically|for (?:the |an )?exam|"
     r"formula|equation|"
     r"quiz me|test me|flashcards?|questions on|"
@@ -511,7 +513,10 @@ _TOOL_KEYWORDS = re.compile(
 
 
 def _keyword_needs_tool(message: str) -> bool:
-    return bool(_TOOL_KEYWORDS.search(message))
+    if _TOOL_KEYWORDS.search(message):
+        return True
+    from arya.core import tool_forge                     # a tool ARYA wrote ("UK 8 in EU?" -> shoe size tool)
+    return tool_forge.mentions_own_tool(message)
 
 
 # ── Speech helpers ────────────────────────────────────────────────────────────
@@ -1236,6 +1241,7 @@ async def _tool_pipeline(
     multi_part = bool(_MULTI_PART.search(message))
     seen_calls: set[tuple[str, str]] = set()
     assistant_response = ""
+    ran_tool = False                                     # "Done." only if something actually ran
     _visual_spoken.set(None)
     cap = None if wants_detail(message) else ANSWER_MAX_TOKENS     # same length rule as chat answers
     for step in range(MAX_TOOL_STEPS + 1):
@@ -1284,6 +1290,7 @@ async def _tool_pipeline(
         from arya.core.policy import ConfirmationRequired
         try:
             tool_result = await _execute_tool(tool_name, args)
+            ran_tool = True
         except ConfirmationRequired as ask:
             # Stop here and ask the user; their "yes" runs it (stream_with_tools).
             # The question is NOT saved to history: small models copy it as
@@ -1326,7 +1333,9 @@ async def _tool_pipeline(
                 ln for ln in assistant_response.splitlines()
                 if not re.search(r"->|→|\\u003e", ln)).strip() or shown   # \\u003e = JSON-escaped ">"
     if not assistant_response.strip():
-        assistant_response = "Done."
+        # An empty reply with no tool run means the model failed (e.g. a call Ollama couldn't parse): saying
+        # "Done." then claims something that never happened.
+        assistant_response = "Done." if ran_tool else "Sorry, I didn't manage that. Could you say it another way?"
 
     said = _as_said(assistant_response)
     resp_id = save_message("assistant", said)
@@ -1399,6 +1408,36 @@ def quick_undo_command(message: str) -> bool:
     text = re.sub(r"\W*(?:please|thanks|thank you)?\W*$", "", message.strip(), flags=re.IGNORECASE)
     match = _UNDO_ASK.match(text)
     return bool(match) and not text[match.end():].strip(" ,.!?")
+
+
+# "Make yourself a tool that converts shoe sizes": straight to propose_tool (arya/core/tool_forge.py), only with
+# ARYA_SELF_TOOLS=1. A 3B model often fails to produce this tool call at all, and once earlier turns are in view
+# it may call a different tool; the task is in the sentence, so no model is needed to pick it.
+_TOOL_ASK = re.compile(
+    r"^\W*(?:(?:hey|ok|okay)\s+)?(?:arya\W+)?(?:please\s+)?(?:(?:can|could|would) you\s+)?(?:please\s+)?"
+    r"(?:make|write|build|create|code|program)\s+(?:(?:yourself|for yourself|me)\s+)?(?:a\s+|an\s+)?(?:new\s+)?"
+    r"(?:little\s+|small\s+|simple\s+)?(?:tool|skill)\s+(?:that|which|to|for)\s+(?P<task>.{4,200}?)\W*$",
+    re.IGNORECASE)
+_SLUG_SKIP = {"a", "an", "the", "of", "to", "in", "on", "for", "and", "or", "my", "me", "i", "that", "which", "is",
+              "are", "how", "many", "much", "what", "it", "its", "from", "into", "with", "by", "tells", "tell",
+              "gives", "give", "says", "say", "lets", "can", "will", "would", "some", "any", "there", "left"}
+
+
+def quick_tool_request(message: str) -> tuple[str, str] | None:
+    """(name, task) for "make yourself a tool that ...", else None. Off unless ARYA_SELF_TOOLS=1."""
+    from arya.core import tool_forge
+    if not tool_forge.enabled():
+        return None
+    match = _TOOL_ASK.match(message.strip())
+    if not match:
+        return None
+    task = match.group("task").strip()
+    words = [w for w in re.findall(r"[a-z0-9]+", task.lower()) if w not in _SLUG_SKIP]
+    words = [w[:-1] if w.endswith("s") and len(w) > 4 and not w.endswith("ss") else w for w in words]
+    name = "_".join(words[:4])[:40].strip("_")
+    if len(name) < 3 or not name[0].isalpha():
+        name = "my_tool_" + name if name else "my_tool"
+    return name, task
 
 
 def quick_status_command(message: str) -> str | None:
@@ -1608,7 +1647,7 @@ def _as_said(text: str) -> str:
 
 
 _SPOKEN_RESULT_TOOLS = {"delete_file", "move_file", "close_app", "set_clipboard", "open_app", "open_url",
-                        "save_note", "media_control"}
+                        "save_note", "media_control", "propose_tool", "remove_tool", "camera_privacy"}
 
 
 async def _report_confirmed(pending, result: str) -> str:
@@ -2539,6 +2578,21 @@ async def _turn_pipeline(message: str):
         save_message("user", message)
         save_message("assistant", result)
         yield result
+        return
+
+    tool_ask = quick_tool_request(message)
+    if tool_ask is not None:
+        from arya.core.policy import ConfirmationRequired
+        print(f"Instant command: propose_tool {tool_ask}")
+        _route_taken["name"] = "own tool"
+        try:
+            result = await _execute_tool("propose_tool", {"name": tool_ask[0], "task": tool_ask[1]})
+        except ConfirmationRequired as ask:
+            result = ask.question
+        save_message("user", message)
+        save_message("assistant", result)
+        for sentence in split_sentences(result):
+            yield sentence
         return
 
     status_tool = quick_status_command(message)
